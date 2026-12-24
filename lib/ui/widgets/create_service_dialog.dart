@@ -477,6 +477,15 @@ Future<void> showCreateServiceDialog(
                       else
                         DropdownButtonFormField<String>(
                           initialValue: selectedPeerId,
+                          isExpanded: true,
+                          isDense: false,
+                          itemHeight: null,
+                          // Let distinguishing suffixes wrap in the closed field
+                          // without giving short labels the menu's minimum height.
+                          selectedItemBuilder: (_) => [
+                            for (final peer in devices)
+                              Text(_createServiceDeviceLabel(peer)),
+                          ],
                           decoration: const InputDecoration(
                             labelText: 'Target device',
                           ),
@@ -645,11 +654,7 @@ Future<void> showCreateServiceDialog(
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : Icon(isRecipe ? Icons.auto_awesome : Icons.add_circle),
-                  label: Text(
-                    isRemote
-                        ? 'Apply to Device'
-                        : 'Apply Here',
-                  ),
+                  label: Text(isRemote ? 'Apply to Device' : 'Apply Here'),
                 ),
               ],
             );
