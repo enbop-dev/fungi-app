@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:fungi_app/src/grpc/generated/fungi_daemon.pbgrpc.dart';
@@ -91,7 +92,62 @@ class _SessionClient extends FungiDaemonClient {
   final ClientChannel channel;
 }
 
+/// All generated RPCs go through the same pre-dispatch check, including calls
+/// made by dialogs outside the controller. Only the identity probes use raw.
+class SessionClient extends FungiDaemonClient {
+  SessionClient(this.raw, this.verify, this.onDetach)
+    : super(raw is _SessionClient ? raw.channel : _unusedChannel);
+
+  // Injected stubs own their channels. Forward to their generated call methods
+  // as well so no second transport is opened.
+  static final _unusedChannel = ClientChannel('localhost', port: 0);
+  final FungiDaemonClient raw;
+  final Future<void> Function() verify;
+  final void Function(String, String) onDetach;
+
+  CallOptions _guard(CallOptions? options) => (options ?? CallOptions())
+      .mergedWith(CallOptions(providers: [(_, _) => verify()]));
+
+  @override
+  ResponseFuture<R> $createUnaryCall<Q, R>(
+    ClientMethod<Q, R> method,
+    Q request, {
+    CallOptions? options,
+  }) {
+    final result = raw.$createUnaryCall(
+      method,
+      request,
+      options: _guard(options),
+    );
+    // Keep access state in sync even for callers using the stub directly.
+    if (request is DetachServiceAccessRequest) {
+      final peer = request.peerId;
+      final name = request.serviceName;
+      unawaited(
+        result.then<void>((_) => onDetach(peer, name), onError: (Object _) {}),
+      );
+    }
+    return result;
+  }
+
+  @override
+  ResponseStream<R> $createStreamingCall<Q, R>(
+    ClientMethod<Q, R> method,
+    Stream<Q> requests, {
+    CallOptions? options,
+  }) => raw.$createStreamingCall(method, requests, options: _guard(options));
+
+  StreamSubscription<ConnectionState>? watchDisconnect(void Function() lost) {
+    final client = raw;
+    if (client is! _SessionClient) return null;
+    return client.channel.onConnectionStateChanged.listen((state) {
+      if (state != ConnectionState.ready) lost();
+    });
+  }
+}
+
 Future<void> closeFungiClient(FungiDaemonClient client) async {
+  if (client is SessionClient) client = client.raw;
   if (client is _SessionClient) await client.channel.terminate();
 }
 
@@ -114,6 +170,9 @@ FungiDaemonClient _createClient(String address) {
     options: const ChannelOptions(
       credentials: ChannelCredentials.insecure(),
       connectTimeout: Duration(seconds: 3),
+      // The app owns session replacement. Avoid transparent periodic rotation.
+      idleTimeout: null,
+      connectionTimeout: Duration(days: 365),
     ),
   );
 

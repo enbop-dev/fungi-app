@@ -63,6 +63,7 @@ class DashboardPage extends GetView<FungiController> {
           controller.peerDeviceServicesLoading.values.any((value) => value);
 
       return ServiceDirectory(
+        key: ValueKey(controller.sessionKey),
         devices: devices,
         services: services,
         onAddDevice: () => controls.edit(context, devices),
@@ -85,7 +86,7 @@ class DashboardPage extends GetView<FungiController> {
             onPressed: () async {
               await Future.wait([
                 controller.refreshLocalServicesData(),
-                controller.refreshAvailableServicesData(),
+                controller.refreshDirectoryAccesses(),
                 controller.refreshNodeManagementData(),
               ]);
             },
@@ -112,7 +113,7 @@ class DashboardPage extends GetView<FungiController> {
             _StatusCard(
               message: controller.availableServicesError.value,
               actionLabel: 'Retry remote',
-              onPressed: controller.refreshAvailableServicesData,
+              onPressed: controller.refreshDirectoryAccesses,
             ),
         ],
         empty: _HomeOnboardingPanel(
@@ -168,7 +169,7 @@ class DashboardPage extends GetView<FungiController> {
     final uri = remote != null && remote.isWeb
         ? controller.remoteWebLaunchUri(remote)
         : null;
-    final addresses = remote == null || !remote.accessAttached
+    final addresses = remote == null || !remote.accessAttached || !running
         ? const <DirectoryAddress>[]
         : <DirectoryAddress>[
             if (uri != null)
@@ -207,7 +208,9 @@ class DashboardPage extends GetView<FungiController> {
       runtime: managed?.runtime ?? remote!.runtime,
       pending: controller.remoteServicePendingActions[actionKey],
       addresses: addresses,
-      hint: remote?.accessAttached == true && addresses.isEmpty
+      hint: remote?.unconfirmed == true && running
+          ? 'Copy verifies the local address and reconnects if needed.'
+          : remote?.accessAttached == true && addresses.isEmpty
           ? 'Local forwarding is being prepared.'
           : null,
       onStart: canControl && !running
@@ -226,7 +229,16 @@ class DashboardPage extends GetView<FungiController> {
               serviceName: name,
             )
           : null,
-      onDisconnect: canControl && remote?.accessAttached == true
+      onConfirmAddress:
+          remote != null &&
+              (remote.accessAttached || remote.unconfirmed) &&
+              running
+          ? () => controller.confirmAccessForCopy(peerId, name)
+          : null,
+      onDisconnect:
+          canControl &&
+              remote != null &&
+              (remote.accessAttached || remote.unconfirmed)
           ? () => controller.detachRemoteServiceAccess(
               peerId: peerId,
               serviceName: name,

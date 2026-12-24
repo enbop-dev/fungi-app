@@ -97,7 +97,71 @@ class FungiController extends GetxController {
   static const _deviceServiceSnapshotRequestTimeout = Duration(seconds: 10);
   static const _remotePeerServicesRequestTimeout = Duration(seconds: 8);
 
-  FungiDaemonClient fungiClient;
+  FungiDaemonClient _client = fungiDaemonClientPlaceholder();
+  FungiDaemonClient get fungiClient => _client;
+  Object get sessionKey => (_session, peerId.value, configFilePath.value);
+  StreamSubscription<grpc.ConnectionState>? _transportWatch;
+
+  set fungiClient(FungiDaemonClient raw) {
+    final generation = _session;
+    final external = daemonManagedExternally.value;
+    final expectedId = peerId.value;
+    final expectedPath = configFilePath.value;
+    late final SessionClient guarded;
+    bool current() => generation == _session && identical(_client, guarded);
+
+    Future<void> verify() async {
+      if (!current()) throw StateError('Daemon session changed');
+      if (!external) return;
+      try {
+        final options = grpc.CallOptions(timeout: const Duration(seconds: 3));
+        final (version, id, path) = await (
+          raw.version(Empty(), options: options),
+          raw.peerId(Empty(), options: options),
+          raw.configFilePath(Empty(), options: options),
+        ).wait;
+        if (!current()) throw StateError('Daemon session changed');
+        if (!_isCompatibleDaemonVersion(version.version) ||
+            expectedId.isEmpty ||
+            expectedPath.isEmpty ||
+            id.peerId != expectedId ||
+            path.configFilePath != expectedPath ||
+            peerId.value != expectedId ||
+            configFilePath.value != expectedPath) {
+          throw StateError(
+            'The daemon identity, configuration or version changed.',
+          );
+        }
+      } catch (error) {
+        if (current()) {
+          _loseSession(
+            'Cannot verify the original external daemon. Retry to reconnect.',
+          );
+        }
+        rethrow;
+      }
+    }
+
+    guarded = SessionClient(raw, verify, (peer, name) {
+      if (current()) _publishAccess(peer, name, const []);
+    });
+    _client = guarded;
+    if (external) {
+      _transportWatch = guarded.watchDisconnect(() {
+        if (current()) {
+          _loseSession(
+            'Lost contact with the external daemon. Retry to reconnect.',
+          );
+        }
+      });
+    }
+  }
+
+  void _loseSession(String message) {
+    _resetDirectory();
+    _setDaemonError(message);
+  }
+
   late final DaemonServiceManager daemonManager;
 
   final daemonConnectionState = DaemonConnectionState.disabled.obs;
@@ -168,8 +232,7 @@ class FungiController extends GetxController {
 
   FungiController({
     Future<FungiDaemonClient> Function() discoverDaemon = getFungiClient,
-  }) : _discoverDaemon = discoverDaemon,
-       fungiClient = fungiDaemonClientPlaceholder() {
+  }) : _discoverDaemon = discoverDaemon {
     daemonManager = DaemonServiceManager.create();
   }
 
@@ -210,6 +273,8 @@ class FungiController extends GetxController {
   @override
   void onClose() {
     ++_session;
+    unawaited(_transportWatch?.cancel());
+    _transportWatch = null;
     _sessionCheck?.cancel();
     unawaited(closeFungiClient(fungiClient));
     if (Platform.isAndroid) {
@@ -418,9 +483,11 @@ class FungiController extends GetxController {
 
   void _resetDirectory() {
     ++_session;
+    unawaited(_transportWatch?.cancel());
+    _transportWatch = null;
     _sessionCheck?.cancel();
     unawaited(closeFungiClient(fungiClient));
-    fungiClient = fungiDaemonClientPlaceholder();
+    _client = fungiDaemonClientPlaceholder();
     ++_trustedRequest;
     ++_localRequest;
     ++_nodeRequest;
@@ -463,10 +530,7 @@ class FungiController extends GetxController {
   Future<void> _checkExternalDaemon(FungiDaemonClient client) async {
     if (client != fungiClient || !daemonManagedExternally.value) return;
     try {
-      await client.version(
-        Empty(),
-        options: grpc.CallOptions(timeout: const Duration(seconds: 3)),
-      );
+      if (client is SessionClient) await client.verify();
     } catch (error) {
       _handleSessionError(error, client);
     }
@@ -665,10 +729,10 @@ class FungiController extends GetxController {
   }
 
   Future<void> addTrustedDevice(DeviceInfo peerInfo) async {
-    await fungiClient.trustDevice(
-      TrustDeviceRequest()..peerId = peerInfo.peerId,
-    );
+    final client = fungiClient;
+    await client.trustDevice(TrustDeviceRequest()..peerId = peerInfo.peerId);
 
+    if (client != fungiClient) return;
     try {
       // Persist the chosen device metadata before refreshing the trusted list
       // so the UI snapshots the latest saved name/hostname in one pass.
@@ -769,6 +833,7 @@ class FungiController extends GetxController {
     _resetDirectory();
     final session = _session;
     final external = daemonManagedExternally.value;
+    final recovering = external && peerId.value.isNotEmpty;
     final attempts = external ? 1 : 5;
     daemonConnectionState.value = DaemonConnectionState.connecting;
     daemonError.value = '';
@@ -806,9 +871,9 @@ class FungiController extends GetxController {
           return;
         }
         unawaited(closeFungiClient(fungiClient));
-        fungiClient = candidate;
         peerId.value = id;
         configFilePath.value = path;
+        fungiClient = candidate;
         hostname.value = host;
         connectedDaemonVersion.value = version.version;
         connectedDaemonBuildDetails.value = _buildDaemonDetailsLabel(version);
@@ -851,7 +916,7 @@ class FungiController extends GetxController {
         return;
       }
       _watchExternalDaemon();
-      unawaited(_refreshLiveDirectory());
+      unawaited(_refreshLiveDirectory(recovering));
     } catch (e) {
       if (session != _session) return;
       _resetDirectory();
@@ -860,7 +925,7 @@ class FungiController extends GetxController {
     }
   }
 
-  Future<void> _refreshLiveDirectory() async {
+  Future<void> _refreshLiveDirectory(bool recovering) async {
     final client = fungiClient;
     await refreshPeerDeviceServicesData();
     if (client != fungiClient || !daemonConnectionState.value.isConnected) {
@@ -868,6 +933,20 @@ class FungiController extends GetxController {
     }
     // A live lookup can establish a connection after the cached startup pass.
     await refreshNodeManagementData(refreshDeviceServices: false);
+    // Peer discovery may lag behind the local RPC socket after a restart.
+    // Re-read once, unless another refresh/session has already taken over.
+    if (!recovering ||
+        client != fungiClient ||
+        !addressBook.any((p) => connectionsForPeer(p.peerId).isEmpty)) {
+      return;
+    }
+    final request = _nodeRequest;
+    await Future<void>.delayed(const Duration(seconds: 2));
+    if (client == fungiClient &&
+        request == _nodeRequest &&
+        !nodeManagementLoading.value) {
+      await refreshNodeManagementData();
+    }
   }
 
   Future<void> refreshRelayConfig() async {
@@ -1315,6 +1394,7 @@ class FungiController extends GetxController {
   }
 
   Future<void> refreshLocalServicesData() async {
+    if (daemonConnectionState.value.isFailed) return;
     final client = fungiClient;
     final request = ++_localRequest;
     localServicesLoading.value = true;
@@ -1335,6 +1415,23 @@ class FungiController extends GetxController {
     } finally {
       if (request == _localRequest) localServicesLoading.value = false;
     }
+  }
+
+  // Core 0.7 lists durable preferences, not the active forwarding rules.
+  // On explicit refresh withdraw addresses, but keep Disconnect available
+  // for a listener the user may still want to close. Never Attach in background.
+  Future<void> refreshDirectoryAccesses({String? peerId}) {
+    for (final id in peerRemoteServices.keys.toList()) {
+      if (peerId != null && peerId != id) continue;
+      peerRemoteServices[id] = [
+        for (final service in peerRemoteServices[id]!)
+          if (service.accessAttached)
+            service.withAccess(service.localAccessEndpoints, unconfirmed: true)
+          else
+            service,
+      ];
+    }
+    return refreshAvailableServicesData(peerId: peerId);
   }
 
   Future<void> refreshAvailableServicesData({
@@ -1410,7 +1507,7 @@ class FungiController extends GetxController {
             for (final s
                 in peerRemoteServices[currentPeerId] ??
                     const <RemoteServiceListEntryView>[])
-              if (s.accessAttached) s.serviceName: s.localAccessEndpoints,
+              if (s.accessAttached || s.unconfirmed) s.serviceName: s,
           };
           final services = decodeJsonStringList(snapshot.servicesJson, (
             serviceJson,
@@ -1434,14 +1531,14 @@ class FungiController extends GetxController {
             if (listeners == null) return entry;
             return entry.withAccess([
               for (final saved in entry.localAccessEndpoints)
-                if (listeners.any(
+                if (listeners.localAccessEndpoints.any(
                   (e) =>
                       e.name == saved.name &&
                       e.localHost == saved.localHost &&
                       e.localPort == saved.localPort,
                 ))
                   saved,
-            ]);
+            ], unconfirmed: listeners.unconfirmed);
           });
           peerRemoteServices[currentPeerId] = services;
         } catch (e) {
@@ -1499,6 +1596,11 @@ class FungiController extends GetxController {
     try {
       await updateAddressBook();
       if (request != _nodeRequest) return;
+      if (refreshDeviceServices) {
+        await refreshPeerDeviceServicesData(cached: false);
+        if (request != _nodeRequest) return;
+      }
+      // Live lookups can open the first connection to a saved peer.
       final response = await client.listConnections(ListConnectionsRequest());
       if (request != _nodeRequest) return;
       final grouped = <String, List<ConnectionSnapshot>>{};
@@ -1506,9 +1608,6 @@ class FungiController extends GetxController {
         grouped.putIfAbsent(connection.peerId, () => []).add(connection);
       }
       peerConnections.value = grouped;
-      if (refreshDeviceServices) {
-        await refreshPeerDeviceServicesData(cached: false);
-      }
     } catch (e) {
       _handleSessionError(e, client);
       debugPrint('Failed to refresh node management data: $e');
@@ -1762,7 +1861,7 @@ class FungiController extends GetxController {
               (e) =>
                   e.hasUsableLocalAddress &&
                   e.localPort <= 65535 &&
-                  e.localHost.isNotEmpty,
+                  e.localHost == '127.0.0.1',
             )
             .toList();
     if (endpoints.isEmpty) throw StateError('No local listener returned');
@@ -1794,9 +1893,27 @@ class FungiController extends GetxController {
     try {
       await _attachAccess(peerId, name);
       _refreshPeerDeviceServicesInBackground(peerId: peerId);
-      Get.snackbar('Success', 'Connected locally');
     } catch (e) {
       await _reportAccessError(client, 'Connect failed', e);
+    } finally {
+      if (client == fungiClient) remoteServicePendingActions.remove(key);
+    }
+  }
+
+  /// Reconfirm the listener on explicit Copy. A separate client may have
+  /// closed it since the last successful Attach, even without a GUI refresh.
+  Future<bool> confirmAccessForCopy(String peerId, String name) async {
+    final client = fungiClient;
+    final key = remoteServiceActionKey(peerId, name);
+    if (remoteServicePendingActions.containsKey(key)) return false;
+    remoteServicePendingActions[key] = 'connect';
+    try {
+      await _attachAccess(peerId, name);
+      return client == fungiClient;
+    } catch (error) {
+      if (client == fungiClient) _publishAccess(peerId, name, const []);
+      await _reportAccessError(client, 'Copy failed', error);
+      return false;
     } finally {
       if (client == fungiClient) remoteServicePendingActions.remove(key);
     }
@@ -1818,7 +1935,6 @@ class FungiController extends GetxController {
           ..serviceName = name,
       );
       if (client != fungiClient) return;
-      _publishAccess(peerId, name, const []);
       Get.snackbar('Success', 'Disconnected');
     } catch (e) {
       await _reportAccessError(client, 'Disconnect failed', e);
@@ -1869,6 +1985,9 @@ class FungiController extends GetxController {
         throw Exception('Browser launch request was rejected');
       }
     } catch (e) {
+      if (client == fungiClient && e is grpc.GrpcError) {
+        _publishAccess(peerId, normalizedServiceName, const []);
+      }
       await _reportAccessError(client, 'Open failed', e);
     } finally {
       if (client == fungiClient) remoteServicePendingActions.remove(key);

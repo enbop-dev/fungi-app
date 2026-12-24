@@ -20,6 +20,37 @@ class _TestController extends FungiController {
   void onInit() {}
 
   String? connected;
+  final waits = <String, Completer<int?>>{};
+  int? verifiedPort;
+  int grants = 0;
+
+  @override
+  Future<void> addTrustedDevice(DeviceInfo peerInfo) async {
+    grants++;
+  }
+
+  void forward(String peer, int? port) {
+    final current = peerRemoteServices[peer]!.single;
+    peerRemoteServices[peer] = [
+      current.withAccess([
+        if (port != null)
+          ServiceAccessEndpointView(
+            name: 'main',
+            localHost: '127.0.0.1',
+            localPort: port,
+            protocol: 'tcp',
+          ),
+      ]),
+    ];
+  }
+
+  @override
+  Future<bool> confirmAccessForCopy(String peerId, String name) async {
+    if (verifiedPort == null) return false;
+    forward(peerId, verifiedPort);
+    return true;
+  }
+
   final removed = <String>[];
   final removal = Completer<void>();
   int connectionCount = 0;
@@ -47,6 +78,7 @@ class _TestController extends FungiController {
     connected = '$peerId::$serviceName';
     connectionCount++;
     await connecting?.future;
+    if (waits.containsKey(peerId)) forward(peerId, await waits[peerId]!.future);
   }
 }
 
@@ -279,6 +311,135 @@ void main() {
       );
     },
   );
+
+  List<String> clipboard(WidgetTester tester) {
+    final writes = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          writes.add(call.arguments['text'] as String);
+        }
+        return null;
+      },
+    );
+    return writes;
+  }
+
+  for (final order in [
+    'early',
+    'late',
+    'failure',
+    'manual',
+    'detail',
+    'session',
+  ]) {
+    testWidgets('only the newest copy can write ($order)', (tester) async {
+      final c = await home(tester, 390);
+      final writes = clipboard(tester);
+      c.addressBook.add(DeviceInfo(peerId: 'prod', name: 'Production'));
+      c.peerConnections['prod'] = [ConnectionSnapshot()];
+      c.peerRemoteServices['prod'] = c.peerRemoteServices['second']!;
+      c.waits['second'] = Completer<int?>();
+      c.waits['prod'] = Completer<int?>();
+      if (order == 'manual' || order == 'detail') {
+        c.forward('prod', 20000);
+        c.verifiedPort = 25432;
+      }
+      await tester.pumpAndSettle();
+      if (order == 'detail') {
+        await tap(tester, find.byKey(const ValueKey('remote::prod::cache')));
+      }
+      await tap(tester, find.byKey(const ValueKey('quick-$id')));
+      if (order == 'session') {
+        c.peerId.value = 'replacement';
+        await tester.pumpAndSettle();
+      } else if (order == 'detail') {
+        await tap(tester, find.text('Copy local address'));
+      } else {
+        await tap(
+          tester,
+          find.byKey(const ValueKey('quick-remote::prod::cache')),
+        );
+      }
+      if (order == 'early') {
+        c.waits['second']!.complete(15432);
+        await tester.pumpAndSettle();
+      }
+      c.waits['prod']!.complete(order == 'failure' ? null : 25432);
+      await tester.pumpAndSettle();
+      if (order != 'early') c.waits['second']!.complete(15432);
+      await tester.pumpAndSettle();
+      expect(
+        writes,
+        order == 'failure' || order == 'session'
+            ? isEmpty
+            : ['127.0.0.1:25432'],
+      );
+    });
+  }
+
+  testWidgets('failed address verification cannot copy a cached port', (
+    tester,
+  ) async {
+    final c = await home(tester, 390);
+    final writes = clipboard(tester);
+    c.forward('second', 15432);
+    await tester.pumpAndSettle();
+    await tap(tester, find.byKey(const ValueKey('quick-$id')));
+    await tap(tester, row);
+    await tap(tester, find.text('Copy local address'));
+    expect(writes, isEmpty);
+  });
+
+  testWidgets('trust confirmation expires when the local session changes', (
+    tester,
+  ) async {
+    final c = await home(tester, 390);
+    await tap(tester, find.text('All services'));
+    await tap(tester, find.text('Home').last);
+    await tap(tester, find.byTooltip('Device details'));
+    await tap(tester, find.text('Trust device'));
+    c.configFilePath.value = '/different/config.toml';
+    await tester.pumpAndSettle();
+    await tap(tester, find.widgetWithText(FilledButton, 'Trust'));
+    expect(c.grants, 0);
+  });
+
+  for (final web in [false, true]) {
+    testWidgets(
+      'detail Copy verifies an unconfirmed ${web ? "Web" : "TCP"} listener',
+      (tester) async {
+        final c = await home(tester, 390);
+        final writes = clipboard(tester);
+        c.peerRemoteServices['second'] = [
+          RemoteServiceListEntryView.fromJson({
+            'service_name': 'cache',
+            'running': true,
+            if (web) 'usage': {'kind': 'web', 'path': '/ready'},
+            'remote_endpoints': [
+              {'name': 'main', 'protocol': 'tcp'},
+            ],
+          }).withAccess([
+            const ServiceAccessEndpointView(
+              name: 'main',
+              localHost: '127.0.0.1',
+              localPort: 15432,
+              protocol: 'tcp',
+            ),
+          ], unconfirmed: true),
+        ];
+        c.verifiedPort = 25432;
+        await tester.pumpAndSettle();
+        await tap(tester, row);
+        expect(find.textContaining('15432'), findsNothing);
+        await tap(tester, find.text('Copy local address'));
+        expect(writes, [
+          web ? 'http://127.0.0.1:25432/ready' : '127.0.0.1:25432',
+        ]);
+      },
+    );
+  }
 
   testWidgets('resizing the workspace retains the scroll position', (
     tester,

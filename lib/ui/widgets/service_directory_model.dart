@@ -59,6 +59,7 @@ class DirectoryService {
     this.onStart,
     this.onOpen,
     this.onConnect,
+    this.onConfirmAddress,
     this.onDisconnect,
     this.onStop,
     this.onRemove,
@@ -71,6 +72,7 @@ class DirectoryService {
   final bool running;
   final List<DirectoryAddress> addresses;
   final FutureOr<void> Function()? onStart, onOpen, onConnect;
+  final Future<bool> Function()? onConfirmAddress;
   final FutureOr<void> Function()? onDisconnect, onStop, onRemove;
 
   String get id => device.serviceId(name);

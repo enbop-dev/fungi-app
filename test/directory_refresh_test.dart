@@ -19,6 +19,18 @@ class _Daemon extends FungiDaemonServiceBase {
   bool cold = false;
   int port = 15432;
   int attaches = 0;
+  int grants = 0;
+  bool attached = false;
+
+  @override
+  Future<Empty> trustDevice(
+    grpc.ServiceCall call,
+    TrustDeviceRequest request,
+  ) async {
+    grants++;
+    return Empty();
+  }
+
   bool web = false;
   String id = 'local';
   String config = '/fungi/config.toml';
@@ -50,6 +62,7 @@ class _Daemon extends FungiDaemonServiceBase {
     AttachServiceAccessRequest request,
   ) async {
     attaches++;
+    attached = true;
     return ServiceAccessResponse(
       serviceAccessJson: jsonEncode({
         'peer_id': request.peerId,
@@ -65,7 +78,10 @@ class _Daemon extends FungiDaemonServiceBase {
   Future<Empty> detachServiceAccess(
     grpc.ServiceCall call,
     DetachServiceAccessRequest request,
-  ) async => Empty();
+  ) async {
+    attached = false;
+    return Empty();
+  }
 
   @override
   Future<ServiceAccessesResponse> listServiceAccesses(
@@ -133,6 +149,7 @@ void main() {
   });
 
   late _Daemon daemon;
+  late FungiDaemonClient other;
   late FungiController controller;
   setUp(() async {
     daemon = _Daemon();
@@ -145,7 +162,16 @@ void main() {
         credentials: grpc.ChannelCredentials.insecure(),
       ),
     );
+    final secondChannel = grpc.ClientChannel(
+      '127.0.0.1',
+      port: server.port!,
+      options: const grpc.ChannelOptions(
+        credentials: grpc.ChannelCredentials.insecure(),
+      ),
+    );
+    other = FungiDaemonClient(secondChannel);
     addTearDown(() async {
+      await secondChannel.shutdown();
       if (!daemon.release.isCompleted) daemon.release.complete();
       await channel.shutdown();
       await server.shutdown();
@@ -257,7 +283,63 @@ void main() {
     },
   );
 
+  for (final mutation in [true, false]) {
+    test(
+      'identity swap blocks ${mutation ? "Trust" : "reads"} before heartbeat',
+      () async {
+        controller.daemonManagedExternally.value = true;
+        controller.daemonConnectionState.value =
+            DaemonConnectionState.connected;
+        controller.peerId.value = daemon.id;
+        controller.configFilePath.value = daemon.config;
+        controller.fungiClient = other;
+        daemon.id = 'replacement';
+        if (mutation) {
+          await expectLater(
+            controller.addTrustedDevice(DeviceInfo(peerId: 'a')),
+            throwsA(isA<grpc.GrpcError>()),
+          );
+        } else {
+          await controller.refreshAvailableServicesData();
+        }
+        expect(daemon.grants, 0);
+        expect(
+          controller.daemonConnectionState.value,
+          DaemonConnectionState.failed,
+        );
+        expect(controller.peerRemoteServices, isEmpty);
+        expect(controller.addressBook, isEmpty);
+      },
+    );
+  }
+
   for (final web in [false, true]) {
+    test(
+      'second client detach leaves ${web ? "Web" : "TCP"} unconfirmed until user Copy',
+      () async {
+        daemon.blocked.complete();
+        daemon.web = web;
+        await controller.refreshAvailableServicesData();
+        expect(await controller.confirmAccessForCopy('a', 'cache'), isTrue);
+        expect(daemon.attached, isTrue);
+        await other.detachServiceAccess(
+          DetachServiceAccessRequest(peerId: 'a', serviceName: 'cache'),
+        );
+        await controller.refreshDirectoryAccesses();
+        final previous = controller.peerRemoteServices['a']!.single;
+        expect(daemon.attached, isFalse);
+        expect(daemon.attaches, 1);
+        expect(previous.accessAttached, isFalse);
+        expect(previous.unconfirmed, isTrue);
+        expect(controller.remoteWebLaunchUri(previous), isNull);
+        daemon.port = 25432;
+        expect(await controller.confirmAccessForCopy('a', 'cache'), isTrue);
+        expect(daemon.attaches, 2);
+        final latest = controller.peerRemoteServices['a']!.single;
+        expect(latest.usableLocalAccessEndpoint!.localPort, 25432);
+        if (web) expect(controller.remoteWebLaunchUri(latest)!.port, 25432);
+      },
+    );
     testWidgets(
       'detach and refresh never resurrect saved ${web ? 'Web' : 'TCP'} ports',
       (tester) async {

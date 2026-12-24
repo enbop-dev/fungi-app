@@ -7,7 +7,9 @@ import 'package:get/get.dart';
 
 /// Bind the shared panels to saved devices. Trust is always a separate RPC.
 class DirectoryDevices {
-  const DirectoryDevices(this.controller);
+  DirectoryDevices(this.controller) : _session = controller.sessionKey;
+  final Object _session;
+  bool get _current => _session == controller.sessionKey;
   final FungiController controller;
 
   DirectoryDevice device(DeviceInfo info) => DirectoryDevice(
@@ -36,6 +38,7 @@ class DirectoryDevices {
         devices: devices,
         device: target,
         onDiscover: () async {
+          if (!_current) return [];
           final response = await controller.fungiClient.listMdnsDevices(
             Empty(),
           );
@@ -49,7 +52,7 @@ class DirectoryDevices {
         },
       ),
     );
-    if (result == null || !context.mounted) return null;
+    if (result == null || !context.mounted || !_current) return null;
     final current = saved(result.peer);
     if ((target == null) != (current == null)) {
       Get.snackbar('Device list changed', 'Refresh and try again.');
@@ -63,7 +66,9 @@ class DirectoryDevices {
     info.name = result.name;
     await controller.saveAddressBookPeer(info);
     final updated = saved(result.peer);
-    if (updated == null || updated.name != result.name) return null;
+    if (!_current || updated == null || updated.name != result.name) {
+      return null;
+    }
     return device(updated);
   }
 
@@ -72,6 +77,7 @@ class DirectoryDevices {
     DirectoryDevice target,
     bool grant,
   ) async {
+    if (!_current) return false;
     final confirmed = await confirmDeviceAction(
       context,
       target,
@@ -81,7 +87,7 @@ class DirectoryDevices {
           : 'This keeps the device in your saved list.',
       confirmLabel: grant ? 'Trust' : 'Revoke trust',
     );
-    if (!context.mounted || !confirmed) return false;
+    if (!context.mounted || !_current || !confirmed) return false;
     try {
       if (grant) {
         final info = saved(target.peer);
@@ -104,7 +110,7 @@ class DirectoryDevices {
     } catch (error) {
       Get.snackbar('Failed to refresh trusted devices', '$error');
     }
-    if (!context.mounted) return;
+    if (!context.mounted || !_current) return;
     await showDevicePanel<void>(
       context,
       DeviceTrustList(
@@ -158,7 +164,9 @@ class DirectoryDevices {
         },
       ),
     );
-    if (!context.mounted || action == null || saved(id) == null) return;
+    if (!context.mounted || !_current || action == null || saved(id) == null) {
+      return;
+    }
     switch (action) {
       case DeviceAction.rename:
         await edit(context, devices, target);
@@ -169,7 +177,7 @@ class DirectoryDevices {
           'Remove',
           'This removes the saved device and its services from this directory and revokes its trust.',
         );
-        if (!context.mounted || !confirmed) return;
+        if (!context.mounted || !_current || !confirmed) return;
         try {
           await controller.deleteDevice(id);
         } catch (_) {
@@ -182,10 +190,10 @@ class DirectoryDevices {
         await controller.refreshNodeManagementData(
           refreshDeviceServices: false,
         );
-        if (saved(id) == null) return;
+        if (!_current || saved(id) == null) return;
         await Future.wait([
           controller.refreshPeerDeviceServicesData(peerId: id),
-          controller.refreshAvailableServicesData(peerId: id),
+          controller.refreshDirectoryAccesses(peerId: id),
         ]);
     }
   }

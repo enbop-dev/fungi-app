@@ -58,6 +58,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
   bool favoritesExpanded = true;
   bool confirming = false;
   final quickBusy = <String>{};
+  int _copyIntent = 0;
   String filter = 'All';
   final search = TextEditingController();
   final searchFocus = FocusNode();
@@ -1138,10 +1139,15 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
 
   Future<void> runQuickAction(
     DirectoryService s,
-    ServiceQuickAction action,
-  ) async {
+    ServiceQuickAction action, {
+    DirectoryAddress? address,
+  }) async {
     if (quickBusy.contains(s.id) || s.busy || !s.device.online) return;
     searchFocus.unfocus();
+    final intent = ++_copyIntent;
+    final selection = selected?.id;
+    final device = scope;
+    final query = search.text;
     setState(() => quickBusy.add(s.id));
     try {
       switch (action) {
@@ -1149,22 +1155,59 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
           await s.onOpen!();
         case ServiceQuickAction.start:
           await s.onStart!();
-        case ServiceQuickAction.connect:
-          await s.onConnect!();
-          if (!mounted) return;
-          // Wait for the source to publish the forwarded endpoint.
-          await WidgetsBinding.instance.endOfFrame;
-          if (!mounted) return;
-          final updated = services.where((item) => item.id == s.id).firstOrNull;
-          if (updated?.quickAction == ServiceQuickAction.copy) {
-            await copyAddress(updated!.addresses.single.value, connected: true);
-          } else if (updated?.quickAction == ServiceQuickAction.addresses) {
-            setState(() => selected = updated);
-          }
-        case ServiceQuickAction.copy:
-          await copyAddress(s.addresses.single.value);
         case ServiceQuickAction.addresses:
           setState(() => selected = s);
+        case ServiceQuickAction.copy:
+        case ServiceQuickAction.connect:
+          final connecting = action == ServiceQuickAction.connect;
+          if (connecting) {
+            await s.onConnect!();
+          } else if (s.onConfirmAddress != null) {
+            if (!await s.onConfirmAddress!()) return;
+          }
+          if (!mounted || intent != _copyIntent) return;
+          if (connecting || s.onConfirmAddress != null) {
+            // Read the endpoint published by this Attach, never the row that
+            // initiated the request. Later intents win even when they fail.
+            await WidgetsBinding.instance.endOfFrame;
+          }
+          if (!mounted ||
+              intent != _copyIntent ||
+              selection != selected?.id ||
+              device != scope ||
+              query != search.text) {
+            return;
+          }
+          final latest = services.where((item) => item.id == s.id).firstOrNull;
+          if (latest == null ||
+              latest.busy ||
+              !latest.device.online ||
+              latest.device.peer != s.device.peer) {
+            return;
+          }
+          if (address != null) {
+            final matches = latest.addresses.where(
+              (item) => item.label == address.label,
+            );
+            if (matches.length == 1) {
+              await copyAddress(matches.single.value, intent);
+            } else {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Address changed. Choose an endpoint again.'),
+                ),
+              );
+            }
+          } else if (latest.quickAction == ServiceQuickAction.copy ||
+              (!connecting && latest.addresses.length == 1)) {
+            await copyAddress(
+              latest.addresses.single.value,
+              intent,
+              connected: connecting,
+            );
+          } else if (latest.quickAction == ServiceQuickAction.addresses) {
+            setState(() => selected = latest);
+          }
       }
     } finally {
       if (mounted) setState(() => quickBusy.remove(s.id));
@@ -1190,7 +1233,11 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     );
   }
 
-  Future<void> copyAddress(String value, {bool connected = false}) async {
+  Future<void> copyAddress(
+    String value,
+    int intent, {
+    bool connected = false,
+  }) async {
     String message;
     try {
       await Clipboard.setData(ClipboardData(text: value));
@@ -1198,7 +1245,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     } catch (_) {
       message = 'Copy unavailable. Select the address in service details.';
     }
-    if (mounted) {
+    if (mounted && intent == _copyIntent) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(content: Text(message)));
@@ -1372,7 +1419,15 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
               : () => runQuickAction(s, ServiceQuickAction.open),
           label: const Text('Open web service'),
         ),
-      if (s.onConnect != null)
+      if (s.onConfirmAddress != null && s.addresses.isEmpty)
+        OutlinedButton.icon(
+          icon: Icon(ServiceQuickAction.copy.icon, size: 18),
+          onPressed: offline || busy
+              ? null
+              : () => runQuickAction(s, ServiceQuickAction.copy),
+          label: const Text('Copy local address'),
+        )
+      else if (s.onConnect != null)
         FilledButton.icon(
           icon: Icon(ServiceQuickAction.connect.icon, size: 18),
           onPressed: busy || offline
@@ -1383,10 +1438,21 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
       for (final address in s.addresses) ...[
         const SizedBox(height: 8),
         Text(address.label, style: Theme.of(context).textTheme.labelMedium),
-        Semantics(value: address.value, child: SelectableText(address.value)),
+        Semantics(
+          value: address.value,
+          child: s.device.isLocal
+              ? SelectableText(address.value)
+              : Text(address.value),
+        ),
         OutlinedButton.icon(
           icon: Icon(ServiceQuickAction.copy.icon, size: 18),
-          onPressed: offline || busy ? null : () => copyAddress(address.value),
+          onPressed: offline || busy
+              ? null
+              : () => runQuickAction(
+                  s,
+                  ServiceQuickAction.copy,
+                  address: address,
+                ),
           label: const Text('Copy local address'),
         ),
       ],
