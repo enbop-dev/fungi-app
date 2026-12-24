@@ -85,6 +85,21 @@ class _Daemon extends FungiDaemonServiceBase {
     Empty request,
   ) async => ConfigFilePathResponse(configFilePath: config);
 
+  bool connected = false;
+  @override
+  Future<DeviceInfoListResponse> listDevices(
+    grpc.ServiceCall call,
+    Empty request,
+  ) async => DeviceInfoListResponse(devices: [DeviceInfo(peerId: 'a')]);
+
+  @override
+  Future<ListConnectionsResponse> listConnections(
+    grpc.ServiceCall call,
+    ListConnectionsRequest request,
+  ) async => ListConnectionsResponse(
+    connections: [if (connected) ConnectionSnapshot(peerId: 'a')],
+  );
+
   @override
   Future<ListServicesResponse> listServices(
     grpc.ServiceCall call,
@@ -333,6 +348,61 @@ void main() {
     expect(controller.addressBook, hasLength(2));
     expect(controller.daemonConnectionState.value.isConnected, isTrue);
   });
+
+  test('remote retry reads actual connections after the snapshot', () async {
+    bindExternal();
+    controller.addressBook.removeLast();
+    final retry = controller.retryRemoteServices();
+    await daemon.blocked.future.timeout(const Duration(seconds: 2));
+    daemon.connected = true;
+    daemon.release.complete();
+    await retry;
+    expect(controller.connectionsForPeer('a'), hasLength(1));
+    daemon.connected = false;
+    await controller.retryRemoteServices();
+    expect(controller.connectionsForPeer('a'), isEmpty);
+    expect(daemon.attaches, 0);
+  });
+
+  test(
+    'favorite changes are scoped, ordered and survive a new controller',
+    () async {
+      FungiController open(String peer, String path) {
+        final c = FungiController();
+        c.peerId.value = peer;
+        c.configFilePath.value = path;
+        c.daemonConnectionState.value = DaemonConnectionState.connected;
+        return c;
+      }
+
+      const id = 'remote::second::cache';
+      final box = GetStorage();
+      await box.erase();
+      final a = open('owner', '/owner');
+      final b = open('other', '/owner');
+      final alt = open('owner', '/other');
+      const second = 'remote::other::cache';
+      a.setServiceFavorite(a.sessionKey, id, true);
+      for (int i = 0; i < 50; i++) {
+        a.setServiceFavorite(a.sessionKey, second, i.isEven);
+      }
+      expect(b.favoriteServiceIds, isEmpty);
+      expect(alt.favoriteServiceIds, isEmpty);
+      b.setServiceFavorite(b.sessionKey, second, true);
+      expect(open('owner', '/owner').favoriteServiceIds, {id});
+      expect(open('other', '/owner').favoriteServiceIds, {second});
+      expect(alt.favoriteServiceIds, isEmpty);
+      a.setServiceFavorite(a.sessionKey, id, false);
+      expect(open('owner', '/owner').favoriteServiceIds, isEmpty);
+      // Let GetStorage's scheduled microtask enqueue the final flush.
+      await Future<void>.delayed(Duration.zero);
+      await box.queue.add<void>(() async {});
+      final file = File('${folder.path}/GetStorage.gs');
+      final disk = jsonDecode(await file.readAsString()) as Map;
+      expect(disk['favorite_service_ids'], isEmpty);
+      expect(disk.values.whereType<List>().expand((ids) => ids), [second]);
+    },
+  );
 
   test('an unavailable local RPC must not evict a verified session', () async {
     bindExternal();

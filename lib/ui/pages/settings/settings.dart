@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
+import 'package:fungi_app/ui/widgets/workspace_clipboard.dart';
 import 'package:fungi_app/app/build_info.dart';
 import 'package:fungi_app/app/controllers/fungi_controller.dart';
 import 'package:fungi_app/app/controllers/log_viewer_controller.dart';
@@ -278,10 +278,12 @@ class Settings extends GetView<FungiController> {
         content: SelectableText(details),
         actions: [
           TextButton(
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: details));
-              SmartDialog.showToast('Version details copied to clipboard');
-            },
+            onPressed: () => WorkspaceClipboard.begin().write(
+              context,
+              details,
+              'Version details copied to clipboard',
+              feedback: (message) => SmartDialog.showToast(message),
+            ),
             child: const Text('Copy'),
           ),
           TextButton(
@@ -433,10 +435,12 @@ class _PathLocationSection extends StatelessWidget {
                 tooltip: 'Copy',
                 visualDensity: VisualDensity.compact,
                 onPressed: hasValue
-                    ? () {
-                        Clipboard.setData(ClipboardData(text: value));
-                        SmartDialog.showToast('Path copied to clipboard');
-                      }
+                    ? () => WorkspaceClipboard.begin().write(
+                        context,
+                        value,
+                        'Path copied to clipboard',
+                        feedback: (message) => SmartDialog.showToast(message),
+                      )
                     : null,
                 icon: const Icon(Icons.copy_all, size: 18),
               ),

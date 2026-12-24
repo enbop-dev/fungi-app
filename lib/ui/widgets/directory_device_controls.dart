@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'workspace_clipboard.dart';
 import 'service_directory_model.dart';
@@ -20,6 +21,81 @@ Future<T?> showDevicePanel<T>(BuildContext context, Widget content) {
     builder: (context) => Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: content,
+    ),
+  );
+}
+
+/// The page's SnackBar is behind the device sheet. Keep transient feedback
+/// in this route's overlay so closing the sheet also dismisses the message.
+class DeviceIdCopyButton extends StatefulWidget {
+  const DeviceIdCopyButton(this.id, {super.key, this.size = 18});
+  final String id;
+  final double size;
+
+  @override
+  State<DeviceIdCopyButton> createState() => _DeviceIdCopyButtonState();
+}
+
+class _DeviceIdCopyButtonState extends State<DeviceIdCopyButton> {
+  final overlay = OverlayPortalController();
+  Timer? timer;
+  String message = '';
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  void showFeedback(String text) {
+    timer?.cancel();
+    setState(() => message = text);
+    overlay.show();
+    timer = Timer(const Duration(seconds: 3), overlay.hide);
+  }
+
+  @override
+  Widget build(BuildContext context) => OverlayPortal(
+    controller: overlay,
+    overlayChildBuilder: (context) => Positioned(
+      top: MediaQuery.paddingOf(context).top + 12,
+      left: 12,
+      right: 12,
+      child: IgnorePointer(
+        child: Center(
+          child: Semantics(
+            liveRegion: true,
+            child: Material(
+              color: Theme.of(context).colorScheme.inverseSurface,
+              borderRadius: BorderRadius.circular(8),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                child: Text(
+                  message,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onInverseSurface,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+    child: IconButton(
+      tooltip: 'Copy device ID',
+      onPressed: widget.id.isEmpty
+          ? null
+          : () => WorkspaceClipboard.begin().write(
+              context,
+              widget.id,
+              'Device ID copied',
+              feedback: showFeedback,
+            ),
+      icon: Icon(Icons.copy_outlined, size: widget.size),
     ),
   );
 }
@@ -252,12 +328,7 @@ class DeviceDetails extends StatelessWidget {
         contentPadding: EdgeInsets.zero,
         title: const Text('Device ID'),
         subtitle: SelectableText(device.peer),
-        trailing: IconButton(
-          tooltip: 'Copy device ID',
-          onPressed: () =>
-              WorkspaceClipboard.copyDeviceId(context, device.peer),
-          icon: const Icon(Icons.copy_outlined, size: 19),
-        ),
+        trailing: DeviceIdCopyButton(device.peer, size: 19),
       ),
       if (device.host.isNotEmpty)
         ListTile(

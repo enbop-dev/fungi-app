@@ -11,20 +11,14 @@ import 'package:fungi_app/ui/widgets/enhanced_card.dart';
 import 'package:fungi_app/ui/widgets/home_shell.dart';
 import 'package:fungi_app/ui/widgets/service_directory_model.dart';
 import 'package:get/get.dart';
-import 'package:get_storage/get_storage.dart';
 
 class DashboardPage extends GetView<FungiController> {
   const DashboardPage({super.key});
 
-  static const _favoritesKey = 'favorite_service_ids';
-
   @override
   Widget build(BuildContext context) {
-    final storage = GetStorage();
-    final favorites =
-        storage.read<List>(_favoritesKey)?.whereType<String>().toSet() ??
-        <String>{};
     return Obx(() {
+      final sessionKey = controller.sessionKey;
       final controls = DirectoryDevices(controller);
       final session = DaemonSession(controller, context);
       void openPage(String title, Widget body) {
@@ -96,7 +90,7 @@ class DashboardPage extends GetView<FungiController> {
             controller.refreshNodeManagementData(),
           ]);
         },
-        key: ValueKey(controller.sessionKey),
+        key: ValueKey(sessionKey),
         devices: devices,
         services: services,
         onAddDevice: () => controls.edit(context, devices),
@@ -106,8 +100,9 @@ class DashboardPage extends GetView<FungiController> {
           device,
           services.where((s) => s.device == device).length,
         ),
-        initialFavorites: favorites,
-        onFavoritesChanged: (ids) => storage.write(_favoritesKey, ids.toList()),
+        initialFavorites: controller.favoriteServiceIds,
+        onFavoriteChanged: (id, active) =>
+            controller.setServiceFavorite(sessionKey, id, active),
         onApply: (scope) async {
           final target = controller.addressBook
               .where((peer) => peer.peerId == scope?.peer)
@@ -127,7 +122,7 @@ class DashboardPage extends GetView<FungiController> {
             _StatusCard(
               message: controller.availableServicesError.value,
               actionLabel: 'Retry remote',
-              onPressed: controller.refreshDirectoryAccesses,
+              onPressed: controller.retryRemoteServices,
             ),
         ],
         empty: _HomeOnboardingPanel(

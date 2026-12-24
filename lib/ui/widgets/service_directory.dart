@@ -15,7 +15,7 @@ class ServiceDirectory extends StatefulWidget {
     this.compactStatus,
     this.initialDevice,
     this.initialFavorites = const {},
-    this.onFavoritesChanged,
+    this.onFavoriteChanged,
     this.actions = const [],
     this.inlineDetails = false,
     this.notices = const [],
@@ -32,7 +32,7 @@ class ServiceDirectory extends StatefulWidget {
   final Future<DirectoryService?> Function(DirectoryDevice?) onApply;
   final DirectoryDevice? initialDevice;
   final Set<String> initialFavorites;
-  final ValueChanged<Set<String>>? onFavoritesChanged;
+  final void Function(String id, bool active)? onFavoriteChanged;
   final Widget? localStatus, warning;
   final Widget? leading, compactStatus;
   final List<Widget> actions, notices;
@@ -1312,7 +1312,10 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
             selected = null;
           }
         });
-        widget.onFavoritesChanged?.call(Set.unmodifiable(starred));
+        widget.onFavoriteChanged?.call(
+          service.id,
+          starred.contains(service.id),
+        );
       },
     );
   }

@@ -193,6 +193,44 @@ class FungiController extends GetxController {
   final daemonManagedExternally = false.obs;
 
   final _storage = GetStorage();
+  static const _favorites = 'favorite_service_ids';
+  static const _favoriteOwner = 'favorite_service_owner';
+
+  // The first verified daemon keeps the original list, including upgrades
+  // from a build without owner metadata. A restart can change the RPC port
+  // and session generation, but neither is part of this durable identity.
+  String get _profile => jsonEncode([peerId.value, configFilePath.value]);
+
+  String get _favoritesKey {
+    final owner = _storage.read<String>(_favoriteOwner);
+    return owner == null || owner == _profile
+        ? _favorites
+        : '$_favorites:$_profile';
+  }
+
+  Set<String> get favoriteServiceIds => peerId.value.isEmpty
+      ? <String>{}
+      : _storage.read<List>(_favoritesKey)?.whereType<String>().toSet() ??
+            <String>{};
+
+  void setServiceFavorite(Object session, String id, bool active) {
+    if (session != sessionKey ||
+        peerId.value.isEmpty ||
+        !daemonConnectionState.value.isConnected) {
+      return;
+    }
+
+    // Read/modify/publish synchronously, before a remount or another tap.
+    // GetStorage updates memory immediately and queues whole-box flushes in
+    // order. Never replace the list with a widget's potentially stale copy.
+    final ids = favoriteServiceIds;
+    if (!(active ? ids.add(id) : ids.remove(id))) return;
+    if (!_storage.hasData(_favoriteOwner)) {
+      _storage.writeInMemory(_favoriteOwner, _profile);
+    }
+    unawaited(_storage.write(_favoritesKey, ids.toList(growable: false)));
+  }
+
   final _themeKey = 'theme_option';
   final _daemonDisabledKey = daemonDisabledStorageKey;
   final _launchAtLoginHideToTrayKey = LaunchAtLoginManager.hideToTrayStorageKey;
@@ -886,6 +924,11 @@ class FungiController extends GetxController {
         unawaited(closeFungiClient(fungiClient));
         peerId.value = id;
         configFilePath.value = path;
+        if (id.isNotEmpty &&
+            _storage.hasData(_favorites) &&
+            !_storage.hasData(_favoriteOwner)) {
+          unawaited(_storage.write(_favoriteOwner, _profile));
+        }
         fungiClient = candidate;
         hostname.value = host;
         connectedDaemonVersion.value = version.version;
@@ -1445,6 +1488,20 @@ class FungiController extends GetxController {
       ];
     }
     return refreshAvailableServicesData(peerId: peerId);
+  }
+
+  Future<void> retryRemoteServices() async {
+    final session = sessionKey;
+    final request = _nodeRequest;
+    await refreshDirectoryAccesses();
+    if (session != sessionKey ||
+        request != _nodeRequest ||
+        !daemonConnectionState.value.isConnected) {
+      return;
+    }
+    // Live snapshots may have reconnected a peer. Only the daemon's current
+    // connection list can make its actions available again.
+    await refreshNodeManagementData(refreshDeviceServices: false);
   }
 
   Future<void> refreshAvailableServicesData({

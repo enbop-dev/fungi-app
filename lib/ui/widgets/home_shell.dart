@@ -22,7 +22,7 @@ class HomeShell extends StatelessWidget {
     this.onInspectDevice,
     this.initialDevice,
     this.initialFavorites = const {},
-    this.onFavoritesChanged,
+    this.onFavoriteChanged,
     this.notices = const [],
     this.empty,
     this.showBadge = true,
@@ -42,7 +42,7 @@ class HomeShell extends StatelessWidget {
   final ValueChanged<DirectoryDevice>? onInspectDevice;
   final DirectoryDevice? initialDevice;
   final Set<String> initialFavorites;
-  final ValueChanged<Set<String>>? onFavoritesChanged;
+  final void Function(String id, bool active)? onFavoriteChanged;
   final List<Widget> notices, extraActions;
   final Widget? empty;
   final bool phone, showBadge, showTreeStatus, inlineDetails;
@@ -113,7 +113,7 @@ class HomeShell extends StatelessWidget {
       services: services,
       initialDevice: initialDevice,
       initialFavorites: initialFavorites,
-      onFavoritesChanged: onFavoritesChanged,
+      onFavoriteChanged: onFavoriteChanged,
       onApply: onApply,
       onAddDevice: online ? onAddDevice : null,
       onInspectDevice: onInspectDevice == null

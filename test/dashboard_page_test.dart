@@ -21,6 +21,10 @@ class _TestController extends FungiController {
   // ignore: must_call_super
   void onInit() {}
 
+  int generation = 0;
+  @override
+  Object get sessionKey => (generation, super.sessionKey);
+
   int retries = 0;
   @override
   Future<void> retryConnection() async {
@@ -210,6 +214,45 @@ void main() {
 
   const id = 'remote::second::cache';
   final row = find.byKey(const ValueKey(id));
+  testWidgets('same daemon remount preserves additions and removals', (
+    t,
+  ) async {
+    await GetStorage().erase();
+    final c = await home(t, 1200);
+    c.configFilePath.value = '/config/a';
+    await t.pumpAndSettle();
+    final old = t.widget<HomeShell>(find.byType(HomeShell)).onFavoriteChanged!;
+    const other = 'local::next';
+    Future<void> restart() async {
+      c.generation++;
+      c.daemonConnectionState.value = DaemonConnectionState.failed;
+      await t.pumpAndSettle();
+      c.generation++;
+      c.daemonConnectionState.value = DaemonConnectionState.connected;
+      await t.pumpAndSettle();
+    }
+
+    await tap(t, row);
+    await tap(t, find.byTooltip('Add to favorites'));
+    await restart();
+    await tap(t, row);
+    expect(find.byTooltip('Remove from favorites'), findsOneWidget);
+    await tap(t, find.byKey(const ValueKey(other)));
+    await tap(t, find.byTooltip('Add to favorites'));
+    expect(GetStorage().read<List>('favorite_service_ids'), [id, other]);
+    old(id, false);
+    expect(c.favoriteServiceIds, {id, other});
+    await restart();
+    await tap(t, row);
+    await tap(t, find.byTooltip('Remove from favorites'));
+    await restart();
+    await tap(t, row);
+    expect(find.byTooltip('Add to favorites'), findsOneWidget);
+    await tap(t, find.byKey(const ValueKey(other)));
+    await tap(t, find.byTooltip('Remove from favorites'));
+    expect(GetStorage().read<List>('favorite_service_ids'), isEmpty);
+  });
+
   final remove = find.widgetWithText(TextButton, 'Remove');
   final confirm = find.widgetWithText(FilledButton, 'Remove');
   Future<void> twice(WidgetTester tester, Finder button) async {
@@ -488,6 +531,10 @@ void main() {
             : find.byKey(const ValueKey('local-compact-status')),
       );
       await tap(t, find.byTooltip('Copy device ID'));
+      expect(
+        t.getRect(find.text('Device ID copied')).bottom,
+        lessThan(t.getRect(find.byType(BottomSheet)).top),
+      );
       expect(c.connectionCount, 1);
       c.waits['second']!.complete(15432);
       await t.pumpAndSettle();

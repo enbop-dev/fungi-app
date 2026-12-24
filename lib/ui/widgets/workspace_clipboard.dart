@@ -11,10 +11,12 @@ class WorkspaceClipboard {
 
   bool get current => identical(this, _latest);
 
-  static Future<void> copyDeviceId(BuildContext context, String id) =>
-      begin().write(context, id, 'Device ID copied');
-
-  Future<void> write(BuildContext context, String value, String success) async {
+  Future<void> write(
+    BuildContext context,
+    String value,
+    String success, {
+    ValueChanged<String>? feedback,
+  }) async {
     if (!current) return;
     var message = success;
     try {
@@ -23,6 +25,10 @@ class WorkspaceClipboard {
       message = 'Copy unavailable. Check clipboard access and try again.';
     }
     if (context.mounted && current) {
+      if (feedback != null) {
+        feedback(message);
+        return;
+      }
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(content: Text(message)));
