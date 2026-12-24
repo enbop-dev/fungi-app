@@ -1040,8 +1040,10 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     final colors = Theme.of(context).colorScheme;
     return Builder(
       key: ValueKey('row-${s.id}'),
-      builder: (rowContext) => inlineSurface(
-        expanded: expanded,
+      // Keep ListTile's ink on its own hit area. The inline controls below
+      // have separate targets and share the directory's plain background.
+      builder: (rowContext) => Material(
+        type: MaterialType.transparency,
         child: AnimatedSize(
           duration: MediaQuery.disableAnimationsOf(context)
               ? Duration.zero
@@ -1094,33 +1096,6 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
           ),
         ),
       ),
-    );
-  }
-
-  // Extend the background into the list gutter without moving the title,
-  // shortcut or focus target when a row opens. It follows the animated height.
-  Widget inlineSurface({required bool expanded, required Widget child}) {
-    final colors = Theme.of(context).colorScheme;
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        if (expanded)
-          Positioned(
-            top: 4,
-            bottom: 5,
-            left: -10,
-            right: -10,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: colors.primary.withValues(
-                  alpha: colors.brightness == Brightness.dark ? .10 : .075,
-                ),
-                borderRadius: BorderRadius.circular(14),
-              ),
-            ),
-          ),
-        Material(type: MaterialType.transparency, child: child),
-      ],
     );
   }
 
@@ -1675,7 +1650,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     }
     return Padding(
       key: key,
-      padding: const EdgeInsets.only(left: 24, right: 4, bottom: 18),
+      padding: const EdgeInsets.only(left: 32, right: 4, bottom: 16),
       child: content,
     );
   }

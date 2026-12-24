@@ -49,6 +49,31 @@ void main() {
     });
   }
 
+  Future<void> hoverName(WidgetTester t, String id, String scene) async {
+    final row = key(id);
+    final rect = t.getRect(row);
+    final name = find.descendant(
+      of: row,
+      matching: find.text(id.split('::').last),
+    );
+    final pointer = await t.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await pointer.addPointer(location: const Offset(1, 1));
+    try {
+      await pointer.moveTo(t.getCenter(name));
+      await t.pumpAndSettle();
+      expect(t.getRect(row), rect);
+      expect(key('details-$id'), findsOneWidget);
+      await shot(t, '$scene-Hover');
+      await pointer.moveTo(const Offset(1, 1));
+      await t.pumpAndSettle();
+      expect(t.getRect(row), rect);
+      expect(key('details-$id'), findsOneWidget);
+      await shot(t, '$scene-Leave');
+    } finally {
+      await pointer.removePointer();
+    }
+  }
+
   for (final size in [
     const Size(1200, 820),
     const Size(390, 844),
@@ -90,7 +115,7 @@ void main() {
           expect(bounds.height, greaterThanOrEqualTo(48));
           expect(bounds.width, lessThan(200));
           expect(t.takeException(), isNull);
-          await shot(t, 'Fungi-v10-$width-$scene');
+          await shot(t, 'Fungi-v11-$width-$scene');
         }
 
         await tap(t, key('remote::demo-home::Grafana'));
@@ -107,6 +132,11 @@ void main() {
         await t.pump(const Duration(seconds: 5));
         await t.pumpAndSettle();
         await check('Copy address', 'Connected');
+        await hoverName(
+          t,
+          'remote::demo-home::PostgreSQL',
+          'Fungi-v11-$width-Connected',
+        );
         expect(find.text('127.0.0.1:15432'), findsOneWidget);
         expect(find.text('Disconnect'), findsOneWidget);
         await tap(t, key('remote::demo-home::PostgreSQL'));
@@ -116,7 +146,7 @@ void main() {
     );
   }
   testWidgets(
-    'the expanded surface groups actions above the next service in dark mode',
+    'inline actions stay above the next service during dark mode hover',
     (t) async {
       t.view.physicalSize = const Size(390, 844);
       t.view.devicePixelRatio = 1;
@@ -153,7 +183,8 @@ void main() {
         t.getTopLeft(next).dy - t.getBottomLeft(remove).dy,
         greaterThanOrEqualTo(12),
       );
-      await shot(t, 'Fungi-v10-390-Dark');
+      await shot(t, 'Fungi-v11-390-Dark');
+      await hoverName(t, id, 'Fungi-v11-390-Dark');
       await tap(t, next);
       expect(details, findsNothing);
       expect(find.text('Connect & Copy'), findsOneWidget);
