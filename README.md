@@ -110,9 +110,22 @@ Office mini. Open **Device details** next to its name to rename or remove it.
 **Settings → Trusted devices** manages trust separately. The experiment runs in
 memory and does not change native app navigation or call a live daemon.
 
-Edit the service tree, search, filters, list and details in
-`lib/ui/widgets/service_directory.dart`. Both the app's `DashboardPage` and the
-preview's `PreviewWorkspace` render this widget. They supply snapshots and action
-callbacks via `service_directory_model.dart`. Keep daemon and sample data imports
-in their respective adapters. Device management, the Apply flow and outer
-navigation are still specific to each entry point.
+The native app and the preview both use **Unified** and **B Compact** by
+default. The status opens local device details. At narrow sizes, tap the status
+to see the hostname. The desktop window manager owns the app title and icon.
+Only phone mode shows a small logo next to the view picker. Compare window
+content at the same logical size, excluding the title bar and preview controls.
+
+The shared interface lives in `lib/ui/widgets/`.
+
+- `home_shell.dart` composes navigation, the Settings menu and the directory.
+- `workspace_session.dart` renders status, local details and reconnect controls.
+- `service_directory.dart` renders the tree, search, filters, list and details.
+- `directory_device_controls.dart` contains the device and trust panels.
+
+The native `DashboardPage` and `DaemonSession` supply controller snapshots and
+actions. `PreviewWorkspace` and `PreviewSession` supply in-memory equivalents.
+The lab owns its simulated window chrome and A/C comparison selectors. Use
+`lib/main.dart` to verify the live daemon controls, full Settings and Advanced
+pages, service creation and system integration. The preview uses example data
+and simulated actions for these workflows.

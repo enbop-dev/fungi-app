@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fungi_app/app/controllers/fungi_controller.dart';
 import 'package:fungi_app/app/models/daemon_models.dart';
 import 'package:fungi_app/main.dart';
+import 'package:fungi_app/ui/widgets/home_shell.dart';
 import 'package:fungi_app/src/grpc/generated/fungi_daemon.pb.dart';
 import 'package:fungi_app/ui/pages/home/dashboard_page.dart';
 import 'package:fungi_app/ui/widgets/service_directory.dart';
@@ -18,6 +20,13 @@ class _TestController extends FungiController {
   @override
   // ignore: must_call_super
   void onInit() {}
+
+  int retries = 0;
+  @override
+  Future<void> retryConnection() async {
+    retries++;
+    daemonConnectionState.value = DaemonConnectionState.connected;
+  }
 
   String? connected;
   final waits = <String, Completer<int?>>{};
@@ -101,6 +110,7 @@ void main() {
     'dashboard joins snapshots per peer and rebinds selected actions',
     (tester) async {
       final controller = _TestController();
+      controller.daemonConnectionState.value = DaemonConnectionState.connected;
       Get.put<FungiController>(controller);
       addTearDown(Get.reset);
       final service = LocalServiceView.fromJson({
@@ -215,11 +225,14 @@ void main() {
     ) async {
       final c = await home(tester, width.toDouble());
       expect(Get.currentRoute, '/home');
-      expect(tester.widgetList<Tab>(find.byType(Tab)).map((tab) => tab.text), [
-        'Services',
-        'Advanced',
-        'Settings',
-      ]);
+      expect(find.byType(HomeShell), findsOneWidget);
+      expect(find.byType(TabBar), findsNothing);
+      expect(find.text('Fungi'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('local-compact-status')),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('Settings'), findsOneWidget);
       final directory = tester.widget<ServiceDirectory>(
         find.byType(ServiceDirectory),
       );
@@ -289,10 +302,11 @@ void main() {
       await tester.enterText(find.byType(TextField), 'cache');
       await tester.pumpAndSettle();
       await tap(tester, row);
+      await tap(tester, find.byTooltip('Settings'));
       await tap(tester, find.text('Advanced'));
       expect(find.text('Runtime Capability'), findsOneWidget);
-      await tester.ensureVisible(find.text('Settings'));
-      await tester.pumpAndSettle();
+      await tap(tester, find.byType(BackButton));
+      await tap(tester, find.byTooltip('Settings'));
       await tap(tester, find.text('Settings'));
       c.trustedDevices.add(c.addressBook.single);
       final trusted = find.text('Trusted devices');
@@ -301,9 +315,7 @@ void main() {
       await tap(tester, trusted);
       expect(find.text('Revoke'), findsOneWidget);
       await tap(tester, find.byTooltip('Close'));
-      await tester.ensureVisible(find.widgetWithText(Tab, 'Services'));
-      await tester.pumpAndSettle();
-      await tap(tester, find.widgetWithText(Tab, 'Services'));
+      await tap(tester, find.byType(BackButton));
       expect(find.byTooltip('Collapse details'), findsOneWidget);
       expect(
         tester.widget<TextField>(find.byType(TextField)).controller!.text,
@@ -311,6 +323,82 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'native shell observes session changes and retries without a duplicate header',
+    (tester) async {
+      final c = await home(tester, 390);
+      c.daemonManagedExternally.value = true;
+      c.isDaemonEnabled.value = true;
+      await tester.pumpAndSettle();
+      final badge = find.byKey(const ValueKey('local-compact-status'));
+      await tap(tester, badge);
+      expect(find.text('Device ID'), findsOneWidget);
+      expect(find.text('Managed outside Fungi'), findsOneWidget);
+      expect(find.text('Disconnect'), findsOneWidget);
+      c.daemonConnectionState.value = DaemonConnectionState.failed;
+      c.daemonError.value = 'Lost session';
+      await tester.pumpAndSettle();
+      expect(find.text('Lost session'), findsOneWidget);
+      await tap(tester, find.byTooltip('Close'));
+      expect(find.text('Retry'), findsOneWidget);
+      expect(
+        tester
+            .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.add))
+            .onPressed,
+        isNull,
+      );
+      await tap(tester, find.text('Retry'));
+      expect(c.retries, 1);
+      expect(find.text('Retry'), findsNothing);
+      expect(find.text('External'), findsOneWidget);
+      c.daemonManagedExternally.value = false;
+      c.daemonConnectionState.value = DaemonConnectionState.disabled;
+      await tester.pumpAndSettle();
+      expect(find.text('Connect or Start'), findsOneWidget);
+      await tap(tester, find.byTooltip('Settings'));
+      expect(find.text('Relay Setup'), findsOneWidget);
+    },
+  );
+
+  for (final platform in [
+    TargetPlatform.android,
+    TargetPlatform.iOS,
+    TargetPlatform.linux,
+    TargetPlatform.windows,
+    TargetPlatform.macOS,
+  ]) {
+    testWidgets('production /home uses platform identity at 390 on $platform', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = platform;
+      try {
+        await home(tester, 390);
+        final phone =
+            platform == TargetPlatform.android ||
+            platform == TargetPlatform.iOS;
+        final shell = tester.widget<HomeShell>(find.byType(HomeShell));
+        expect(shell.phone, phone);
+        expect(find.text('Fungi'), findsNothing);
+        final logo = find.byWidgetPredicate(
+          (w) => w is Image && w.semanticLabel == 'Fungi',
+        );
+        expect(logo, phone ? findsOneWidget : findsNothing);
+        if (phone) {
+          expect(
+            tester.getCenter(logo).dy,
+            closeTo(tester.getCenter(find.byTooltip('Settings')).dy, 1),
+          );
+        }
+        expect(
+          find.byKey(const ValueKey('local-compact-status')),
+          findsOneWidget,
+        );
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
 
   List<String> clipboard(WidgetTester tester) {
     final writes = <String>[];

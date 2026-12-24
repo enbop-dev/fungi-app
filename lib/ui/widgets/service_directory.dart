@@ -10,7 +10,8 @@ class ServiceDirectory extends StatefulWidget {
     required this.devices,
     required this.services,
     required this.onApply,
-    required this.title,
+    this.leading,
+    this.compactStatus,
     this.initialDevice,
     this.initialFavorites = const {},
     this.onFavoritesChanged,
@@ -21,6 +22,8 @@ class ServiceDirectory extends StatefulWidget {
     this.devicePageBuilder,
     this.onAddDevice,
     this.onInspectDevice,
+    this.localStatus,
+    this.warning,
   });
 
   final List<DirectoryDevice> devices;
@@ -29,7 +32,8 @@ class ServiceDirectory extends StatefulWidget {
   final DirectoryDevice? initialDevice;
   final Set<String> initialFavorites;
   final ValueChanged<Set<String>>? onFavoritesChanged;
-  final Widget title;
+  final Widget? localStatus, warning;
+  final Widget? leading, compactStatus;
   final List<Widget> actions, notices;
   final bool inlineDetails;
   final Widget? empty;
@@ -124,6 +128,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
   }
 
   Future<void> addDevice() async {
+    if (widget.onAddDevice == null || widget.warning != null) return;
     searchFocus.unfocus();
     final device = await widget.onAddDevice!();
     if (mounted && device != null) chooseDevice(device);
@@ -183,32 +188,6 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
           }
         },
         child: Scaffold(
-          appBar: AppBar(
-            centerTitle: false,
-            automaticallyImplyLeading: false,
-            title: widget.title,
-            actions: [
-              ...widget.actions,
-              if (wide && widget.onAddDevice != null)
-                Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: Tooltip(
-                    message: 'Apply service',
-                    child: TextButton.icon(
-                      icon: const Icon(Icons.add, size: 18),
-                      label: const Text('Apply service'),
-                      onPressed: apply,
-                    ),
-                  ),
-                )
-              else
-                IconButton(
-                  tooltip: 'Apply service',
-                  icon: const Icon(Icons.add),
-                  onPressed: apply,
-                ),
-            ],
-          ),
           body: SafeArea(
             child: Row(
               children: [
@@ -216,24 +195,54 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
                   SizedBox(width: 236, child: tree()),
                   const VerticalDivider(width: 1),
                 ],
-                if (devicesPage)
-                  Expanded(child: widget.devicePageBuilder!(chooseDevice))
-                else ...[
-                  Expanded(
-                    key: const ValueKey('service-list'),
-                    child: directoryList(wide, sidePanel: sidePanel),
+                Expanded(
+                  key: const ValueKey("workspace"),
+                  child: Column(
+                    children: [
+                      viewHeader(wide),
+                      if (!wide && widget.compactStatus != null && devicesPage)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 16),
+                            child: widget.compactStatus,
+                          ),
+                        ),
+                      Expanded(
+                        child: Row(
+                          children: [
+                            if (devicesPage)
+                              Expanded(
+                                child: widget.devicePageBuilder!(chooseDevice),
+                              )
+                            else ...[
+                              Expanded(
+                                key: const ValueKey('service-list'),
+                                child: directoryList(
+                                  wide,
+                                  sidePanel: sidePanel,
+                                ),
+                              ),
+                              if (sidePanel && showDetail) ...[
+                                const VerticalDivider(width: 1),
+                                SizedBox(width: 270, child: detail(selected!)),
+                              ],
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                  if (sidePanel && showDetail) ...[
-                    const VerticalDivider(width: 1),
-                    SizedBox(width: 270, child: detail(selected!)),
-                  ],
-                ],
+                ),
               ],
             ),
           ),
-          bottomNavigationBar: widget.devicePageBuilder == null
-              ? null
-              : NavigationBar(
+          bottomNavigationBar: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.warning != null) widget.warning!,
+              if (widget.devicePageBuilder != null)
+                NavigationBar(
                   height: wide ? null : mobileBarHeight,
                   backgroundColor: colors.surface,
                   indicatorColor: colors.primaryContainer.withValues(
@@ -255,6 +264,8 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
                     ),
                   ],
                 ),
+            ],
+          ),
         ),
       ),
     );
@@ -336,6 +347,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
           }),
         ),
         title: Text(deviceLabel(d)),
+        subtitle: d.isLocal ? widget.localStatus : null,
         trailing: Text(
           widget.onInspectDevice != null && !d.online
               ? 'Offline'
@@ -404,7 +416,9 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
                 leading: Icon(icon),
                 title: Text(label),
                 selected: active,
-                subtitle: device?.online == false
+                subtitle: device?.isLocal == true
+                    ? widget.localStatus
+                    : device?.online == false
                     ? const Text('Offline')
                     : null,
                 trailing: active ? const Icon(Icons.check) : null,
@@ -680,9 +694,127 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     ],
   );
 
-  Widget mobileHeading(String title, int count) {
-    final colors = Theme.of(context).colorScheme;
+  String get viewTitle {
+    if (devicesPage) return 'Devices';
+    if (searching) return 'Search results';
+    if (favorites) return 'Favorites';
+    return scope == null ? 'All services' : deviceLabel(scope!);
+  }
+
+  Widget viewHeader(bool wide) {
+    final theme = Theme.of(context);
+    final picker = !wide && !devicesPage;
+    // A second host action or large text can crowd the selected device title.
+    final expandedApply =
+        wide &&
+        widget.devicePageBuilder == null &&
+        (widget.actions.length < 2 ||
+            MediaQuery.sizeOf(context).width >= 1000) &&
+        MediaQuery.textScalerOf(context).scale(14) <= 18;
+    final device = searching || devicesPage ? null : scope;
+    final label = Text(
+      viewTitle,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: wide
+          ? theme.textTheme.headlineSmall
+          : theme.textTheme.titleLarge?.copyWith(
+              fontSize: MediaQuery.sizeOf(context).width < 380 ? 18 : 21,
+              fontWeight: FontWeight.w600,
+            ),
+    );
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        wide ? 16 : 12,
+        wide ? 10 : 4,
+        wide ? 0 : 4,
+        0,
+      ),
+      child: Row(
+        children: [
+          if (widget.leading != null) ...[
+            widget.leading!,
+            const SizedBox(width: 8),
+          ],
+          Expanded(
+            child: Semantics(
+              header: true,
+              child: picker
+                  ? Semantics(
+                      button: true,
+                      hint: 'Choose device or favorites',
+                      child: InkWell(
+                        onTap: switchScope,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 48),
+                          child: Row(
+                            children: [
+                              Flexible(child: label),
+                              const SizedBox(width: 4),
+                              Icon(
+                                Icons.keyboard_arrow_down,
+                                color: theme.colorScheme.primary,
+                                size: 20,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    )
+                  : Row(
+                      children: [
+                        Flexible(child: label),
+                        if (device != null &&
+                            widget.onInspectDevice != null) ...[
+                          const SizedBox(width: 4),
+                          inspectButton(device),
+                        ],
+                      ],
+                    ),
+            ),
+          ),
+          if (wide && widget.compactStatus != null)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.textScalerOf(context).scale(14) > 18
+                      ? 150
+                      : 254,
+                ),
+                child: widget.compactStatus,
+              ),
+            ),
+          ...widget.actions,
+          if (expandedApply)
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: Tooltip(
+                message: 'Apply service',
+                child: TextButton.icon(
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('Apply service'),
+                  onPressed: widget.warning == null ? apply : null,
+                ),
+              ),
+            )
+          else
+            IconButton(
+              tooltip: 'Apply service',
+              icon: const Icon(Icons.add),
+              onPressed: widget.warning == null ? apply : null,
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget mobileCaption(int count) {
+    final theme = Theme.of(context);
     final device = searching ? null : scope;
+    final status =
+        widget.compactStatus ??
+        (device?.isLocal == true ? widget.localStatus : null);
     final caption = [
       if (device != null)
         device.isLocal
@@ -694,51 +826,28 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
       if (filter != 'All') filter,
     ].join(' · ');
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 2, 12, 6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.fromLTRB(16, 0, 12, 2),
+      child: Row(
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Semantics(
-                  button: true,
-                  hint: 'Choose device or favorites',
-                  child: InkWell(
-                    onTap: switchScope,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 48),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              title,
-                              style: Theme.of(context).textTheme.headlineSmall
-                                  ?.copyWith(fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Icon(
-                            Icons.keyboard_arrow_down,
-                            color: colors.primary,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
+          Expanded(
+            child: Text(
+              caption,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
               ),
-              if (device != null && widget.onInspectDevice != null)
-                inspectButton(device),
-            ],
+            ),
           ),
-          Text(
-            caption,
-            style: Theme.of(
-              context,
-            ).textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
-          ),
+          if (device != null &&
+              widget.onInspectDevice != null &&
+              !(device.isLocal && status != null))
+            inspectButton(device),
+          if (status != null)
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: MediaQuery.sizeOf(context).width * .44,
+              ),
+              child: status,
+            ),
         ],
       ),
     );
@@ -762,13 +871,6 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
                 ? b.order.compareTo(a.order)
                 : a.order.compareTo(b.order),
           );
-    final title = searching
-        ? 'Search results'
-        : favorites
-        ? 'Favorites'
-        : scope == null
-        ? 'All services'
-        : deviceLabel(scope!);
     final colors = Theme.of(context).colorScheme;
     // Partition the sorted results once. Searches and scoped views stay flat.
     final showGroups = !searching && !favorites && scope == null;
@@ -822,44 +924,13 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
       key: const PageStorageKey('directory'),
       slivers: [
         if (wide) ...[
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                widget.onInspectDevice == null ? 16 : 8,
-                16,
-                0,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      minHeight: widget.onInspectDevice == null ? 0 : 48,
-                    ),
-                    child: Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            title,
-                            style: Theme.of(context).textTheme.headlineSmall,
-                          ),
-                        ),
-                        if (!searching &&
-                            scope != null &&
-                            widget.onInspectDevice != null) ...[
-                          const SizedBox(width: 4),
-                          inspectButton(scope!),
-                        ],
-                      ],
-                    ),
-                  ),
-                  if (!searching && scope?.online == false)
-                    const Text('Offline · Last known services'),
-                ],
+          if (!searching && scope?.online == false)
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 16),
+                child: Text('Offline · Last known services'),
               ),
             ),
-          ),
           PinnedHeaderSliver(
             child: ColoredBox(
               key: toolbarKey,
@@ -879,19 +950,23 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
             ),
           ),
         ] else ...[
-          SliverToBoxAdapter(child: mobileHeading(title, items.length)),
           PinnedHeaderSliver(
             child: ColoredBox(
               key: toolbarKey,
               color: Theme.of(context).scaffoldBackgroundColor,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(18, 8, 10, 6),
-                child: Row(
-                  children: [
-                    Expanded(child: searchField(false)),
-                    mobileFilters(),
-                  ],
-                ),
+              child: Column(
+                children: [
+                  mobileCaption(items.length),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 8, 10, 6),
+                    child: Row(
+                      children: [
+                        Expanded(child: searchField(false)),
+                        mobileFilters(),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ),
           ),

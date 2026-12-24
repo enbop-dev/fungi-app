@@ -1,27 +1,41 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:fungi_app/ui/widgets/directory_device_controls.dart';
 import 'package:fungi_app/ui/widgets/service_directory_model.dart';
-import 'package:fungi_app/ui/widgets/service_directory.dart';
+import 'package:fungi_app/ui/widgets/home_shell.dart';
 import 'apply_preview.dart';
 import 'sample_network.dart';
+import 'local_session.dart';
 
 class PreviewWorkspace extends StatefulWidget {
   const PreviewWorkspace({
     super.key,
+    this.session,
+    this.desktopFrame = false,
+    this.layout = StatusLayout.compact,
     this.initialScenario,
     this.unified = true,
     this.inlineDetails = false,
     this.exitFullScreen,
   });
 
+  final PreviewSession? session;
+  final StatusLayout layout;
   final Scenario? initialScenario;
-  final bool unified, inlineDetails;
+  final bool unified, inlineDetails, desktopFrame;
   final VoidCallback? exitFullScreen;
   @override
   State<PreviewWorkspace> createState() => _PreviewWorkspaceState();
 }
 
 class _PreviewWorkspaceState extends State<PreviewWorkspace> {
+  late final session = widget.session ?? PreviewSession();
+  @override
+  void dispose() {
+    if (widget.session == null) session.dispose();
+    super.dispose();
+  }
+
   late Scenario scenario;
   late List<SampleService> services;
   int revision = 0;
@@ -69,14 +83,22 @@ class _PreviewWorkspaceState extends State<PreviewWorkspace> {
   }
 
   DirectoryService entry(SampleService s) {
-    final online = s.device.online;
+    final online = s.device.online && !session.offline;
     final connected = s.localPort != null;
     final web = s.kind == 'Web';
     final localAddress = s.device.isLocal && s.running && !web
         ? s.port
         : s.localPort;
     return DirectoryService(
-      device: s.device,
+      device: session.offline
+          ? DirectoryDevice(
+              s.device.name,
+              s.device.host,
+              s.device.peer,
+              isLocal: s.device.isLocal,
+              online: false,
+            )
+          : s.device,
       name: s.name,
       reference: '${s.name}@${s.device.host}',
       kind: s.kind,
@@ -86,7 +108,7 @@ class _PreviewWorkspaceState extends State<PreviewWorkspace> {
           ? 'No access endpoint configured.'
           : null,
       addresses: [
-        if (localAddress != null)
+        if (online && localAddress != null)
           (label: 'Local address', value: '127.0.0.1:$localAddress'),
       ],
       onStart: online && !s.running
@@ -101,7 +123,9 @@ class _PreviewWorkspaceState extends State<PreviewWorkspace> {
           online && s.running && !web && localAddress == null && s.port != null
           ? () => setState(() => s.localPort = nextPort++)
           : null,
-      onDisconnect: connected ? () => setState(() => s.localPort = null) : null,
+      onDisconnect: online && connected
+          ? () => setState(() => s.localPort = null)
+          : null,
       onStop: online && s.running
           ? () => setState(() {
               s.running = false;
@@ -232,28 +256,22 @@ class _PreviewWorkspaceState extends State<PreviewWorkspace> {
     }
   }
 
-  Widget settings() => PopupMenuButton<String>(
-    tooltip: 'Settings',
-    icon: const Icon(Icons.settings_outlined),
-    position: PopupMenuPosition.under,
-    itemBuilder: (_) => const [
-      PopupMenuItem(value: 'local', child: Text('This device')),
-      PopupMenuItem(value: 'trust', child: Text('Trusted devices')),
-    ],
-    onSelected: (value) {
-      if (value == 'local') {
-        inspect(local);
-      } else {
-        showDevicePanel<void>(
-          context,
-          DeviceTrustList(
-            devices: devices,
-            trusted: trusted,
-            onChange: changeTrust,
-          ),
-        );
-      }
-    },
+  Future<void> openDocumentation() async {
+    final docs = Uri.parse('https://fungi.rs/docs/intro');
+    try {
+      if (await launchUrl(docs, webOnlyWindowName: '_blank')) return;
+    } catch (_) {
+      // Still offer a copyable destination when the browser blocks navigation.
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: SelectableText('Open documentation at $docs')),
+    );
+  }
+
+  void showTrust() => showDevicePanel<void>(
+    context,
+    DeviceTrustList(devices: devices, trusted: trusted, onChange: changeTrust),
   );
 
   @override
@@ -266,57 +284,60 @@ class _PreviewWorkspaceState extends State<PreviewWorkspace> {
             onPressed: widget.exitFullScreen,
           );
 
-    return ServiceDirectory(
-      key: ValueKey(revision),
-      devices: devices,
-      services: services.map(entry).toList(),
-      initialDevice: switch (scenario) {
-        Scenario.network => null,
-        Scenario.offline => archive,
-        Scenario.empty => local,
-      },
-      initialFavorites: {
-        for (final s in services)
-          if (s.favorite) s.device.serviceId(s.name),
-      },
-      onApply: apply,
-      devicePageBuilder: widget.unified ? null : deviceList,
-      onAddDevice: widget.unified ? addDevice : null,
-      onInspectDevice: widget.unified ? inspect : null,
-      inlineDetails: widget.inlineDetails,
-      title: Row(
-        children: [
-          Image.asset('assets/images/logo.png', height: 24),
-          const SizedBox(width: 8),
-          const Flexible(child: Text('Fungi')),
+    return ListenableBuilder(
+      listenable: session,
+      builder: (context, _) => HomeShell(
+        session: session,
+        phone:
+            !widget.desktopFrame &&
+            MediaQuery.sizeOf(context).shortestSide < 600,
+        showBadge: widget.layout == StatusLayout.compact,
+        showTreeStatus: widget.layout == StatusLayout.tree,
+        onTrust: showTrust,
+        onAdvanced: () => session.advanced(context),
+        onDocumentation: openDocumentation,
+        key: ValueKey(revision),
+        devices: devices,
+        services: services.map(entry).toList(),
+        initialDevice: switch (scenario) {
+          Scenario.network => null,
+          Scenario.offline => archive,
+          Scenario.empty => local,
+        },
+        initialFavorites: {
+          for (final s in services)
+            if (s.favorite) s.device.serviceId(s.name),
+        },
+        onApply: apply,
+        devicePageBuilder: widget.unified ? null : deviceList,
+        onAddDevice: widget.unified ? addDevice : null,
+        onInspectDevice: widget.unified ? inspect : null,
+        inlineDetails: widget.inlineDetails,
+        extraActions: [
+          if (exit != null) exit,
+          if (widget.initialScenario == null)
+            PopupMenuButton<Scenario>(
+              tooltip: 'Preview scenario',
+              icon: const Icon(Icons.tune_outlined),
+              initialValue: scenario,
+              onSelected: (value) => setState(() => resetNetwork(value)),
+              itemBuilder: (_) => [
+                for (final s in Scenario.values)
+                  CheckedPopupMenuItem(
+                    value: s,
+                    checked: s == scenario,
+                    child: Text(s.label),
+                  ),
+              ],
+            ),
         ],
       ),
-      actions: [
-        if (exit != null) exit,
-        if (widget.unified) settings(),
-        if (widget.initialScenario == null)
-          PopupMenuButton<Scenario>(
-            tooltip: 'Preview scenario',
-            icon: const Icon(Icons.tune_outlined),
-            initialValue: scenario,
-            onSelected: (value) => setState(() => resetNetwork(value)),
-            itemBuilder: (_) => [
-              for (final s in Scenario.values)
-                CheckedPopupMenuItem(
-                  value: s,
-                  checked: s == scenario,
-                  child: Text(s.label),
-                ),
-            ],
-          ),
-      ],
     );
   }
 
   Widget deviceList(ValueChanged<DirectoryDevice> chooseDevice) => ListView(
     padding: const EdgeInsets.all(16),
     children: [
-      Text('Devices', style: Theme.of(context).textTheme.headlineSmall),
       for (final d in devices)
         ExpansionTile(
           title: Text(d.name),
@@ -328,6 +349,12 @@ class _PreviewWorkspaceState extends State<PreviewWorkspace> {
                 : 'Offline'}',
           ),
           children: [
+            if (d.isLocal)
+              ListTile(
+                title: Text('This device · ${session.label}'),
+                onTap: () => session.show(context),
+                trailing: const Icon(Icons.info_outline),
+              ),
             ListTile(
               title: const Text('Peer ID'),
               subtitle: SelectableText(d.peer),

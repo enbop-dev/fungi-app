@@ -1,11 +1,14 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:fungi_app/app/controllers/fungi_controller.dart';
 import 'package:fungi_app/app/models/daemon_models.dart';
+import 'package:fungi_app/ui/pages/home/daemon_session.dart';
 import 'package:fungi_app/ui/pages/home/directory_devices.dart';
+import 'package:fungi_app/ui/pages/home/local_services_page.dart';
+import 'package:fungi_app/ui/pages/settings/settings.dart';
 import 'package:fungi_app/ui/widgets/create_service_dialog.dart';
 import 'package:fungi_app/ui/widgets/enhanced_card.dart';
-import 'package:fungi_app/ui/widgets/help_tooltip.dart';
-import 'package:fungi_app/ui/widgets/service_directory.dart';
+import 'package:fungi_app/ui/widgets/home_shell.dart';
 import 'package:fungi_app/ui/widgets/service_directory_model.dart';
 import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
@@ -23,11 +26,24 @@ class DashboardPage extends GetView<FungiController> {
         <String>{};
     return Obx(() {
       final controls = DirectoryDevices(controller);
+      final session = DaemonSession(controller, context);
+      void openPage(String title, Widget body) {
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => Scaffold(
+              appBar: AppBar(title: Text(title)),
+              body: SafeArea(child: body),
+            ),
+          ),
+        );
+      }
+
       final local = DirectoryDevice(
         'This device',
         controller.hostname.value,
         controller.peerId.value,
         isLocal: true,
+        online: !session.offline,
       );
       final devices = [local];
       final services = [
@@ -62,7 +78,24 @@ class DashboardPage extends GetView<FungiController> {
           controller.availableServicesLoading.value ||
           controller.peerDeviceServicesLoading.values.any((value) => value);
 
-      return ServiceDirectory(
+      return HomeShell(
+        session: session,
+        phone: switch (defaultTargetPlatform) {
+          TargetPlatform.android || TargetPlatform.iOS => true,
+          _ => false,
+        },
+        onTrust: () => controls.showTrustList(context),
+        onSettings: () => openPage('Settings', const Settings()),
+        onAdvanced: () => openPage('Advanced', const AdvancedPage()),
+        onDocumentation: controller.openDocumentation,
+        onRefresh: () async {
+          if (session.offline) return;
+          await Future.wait([
+            controller.refreshLocalServicesData(),
+            controller.refreshDirectoryAccesses(),
+            controller.refreshNodeManagementData(),
+          ]);
+        },
         key: ValueKey(controller.sessionKey),
         devices: devices,
         services: services,
@@ -75,25 +108,6 @@ class DashboardPage extends GetView<FungiController> {
         ),
         initialFavorites: favorites,
         onFavoritesChanged: (ids) => storage.write(_favoritesKey, ids.toList()),
-        title: const Text('Services'),
-        actions: [
-          const HelpTooltip(
-            title: 'Services',
-            message:
-                'Search by service, device or name@device. Select a service to see addresses and available actions.',
-          ),
-          IconButton(
-            onPressed: () async {
-              await Future.wait([
-                controller.refreshLocalServicesData(),
-                controller.refreshDirectoryAccesses(),
-                controller.refreshNodeManagementData(),
-              ]);
-            },
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Refresh services',
-          ),
-        ],
         onApply: (scope) async {
           final target = controller.addressBook
               .where((peer) => peer.peerId == scope?.peer)
