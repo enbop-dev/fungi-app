@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -5,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fungi_app/app/controllers/fungi_controller.dart';
 import 'package:fungi_app/app/models/daemon_models.dart';
+import 'package:fungi_app/main.dart';
 import 'package:fungi_app/src/grpc/generated/fungi_daemon.pb.dart';
 import 'package:fungi_app/ui/pages/home/dashboard_page.dart';
 import 'package:fungi_app/ui/widgets/service_directory.dart';
@@ -18,6 +20,24 @@ class _TestController extends FungiController {
   void onInit() {}
 
   String? connected;
+  final removed = <String>[];
+  final removal = Completer<void>();
+  int connectionCount = 0;
+  Completer<void>? connecting;
+
+  @override
+  Future<void> updateTrustedDevices() async {}
+
+  @override
+  Future<void> removeRemoteService({
+    required String peerId,
+    required String serviceName,
+  }) async {
+    removed.add('$peerId::$serviceName');
+    await removal.future;
+    peerDeviceServices[peerId] = [];
+    peerRemoteServices[peerId] = [];
+  }
 
   @override
   Future<void> attachRemoteServiceAccess({
@@ -25,6 +45,8 @@ class _TestController extends FungiController {
     required String serviceName,
   }) async {
     connected = '$peerId::$serviceName';
+    connectionCount++;
+    await connecting?.future;
   }
 }
 
@@ -103,4 +125,181 @@ void main() {
       expect(find.text('cache').hitTestable(), findsNWidgets(2));
     },
   );
+
+  Future<_TestController> home(WidgetTester tester, double width) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = Size(width, 850);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final c = _TestController();
+    c.daemonConnectionState.value = DaemonConnectionState.connected;
+    c.hostname.value = 'laptop' * 20;
+    c.peerId.value = 'long-device-id' * 4;
+    c.addressBook.add(DeviceInfo(peerId: 'second', name: 'Home'));
+    c.peerConnections['second'] = [ConnectionSnapshot()];
+    c.peerDeviceServices['second'] = [
+      LocalServiceView.fromJson({'name': 'cache', 'running': true}),
+    ];
+    c.peerRemoteServices['second'] = [
+      RemoteServiceListEntryView.fromJson({
+        'service_name': 'cache',
+        'running': true,
+        'remote_endpoints': [
+          {'protocol': 'tcp'},
+        ],
+      }),
+    ];
+    c.localServices.add(
+      LocalServiceView.fromJson({'name': 'next', 'running': true}),
+    );
+    Get.put<FungiController>(c);
+    addTearDown(Get.reset);
+    await tester.pumpWidget(const FungiApp());
+    await tester.pumpAndSettle();
+    return c;
+  }
+
+  Future<void> tap(WidgetTester tester, Finder finder) async {
+    await tester.tap(finder);
+    await tester.pumpAndSettle();
+  }
+
+  const id = 'remote::second::cache';
+  final row = find.byKey(const ValueKey(id));
+  final remove = find.widgetWithText(TextButton, 'Remove');
+  final confirm = find.widgetWithText(FilledButton, 'Remove');
+  Future<void> twice(WidgetTester tester, Finder button) async {
+    final position = tester.getCenter(button);
+    await tester.tapAt(position);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 75));
+    await tester.tapAt(position);
+    await tester.pumpAndSettle();
+  }
+
+  for (final width in [320, 390, 600, 1200]) {
+    testWidgets('home at $width confirms one removal and blocks stray taps', (
+      tester,
+    ) async {
+      final c = await home(tester, width.toDouble());
+      expect(Get.currentRoute, '/home');
+      expect(tester.widgetList<Tab>(find.byType(Tab)).map((tab) => tab.text), [
+        'Services',
+        'Advanced',
+        'Settings',
+      ]);
+      final directory = tester.widget<ServiceDirectory>(
+        find.byType(ServiceDirectory),
+      );
+      expect(directory.onAddDevice, isNotNull);
+      expect(directory.onInspectDevice, isNotNull);
+      await tap(tester, row);
+      await twice(tester, remove);
+      expect(c.removed, isEmpty);
+      expect(find.text('Remove cache?'), findsOneWidget);
+      expect(find.textContaining('Device: Home'), findsOneWidget);
+      await tap(tester, find.text('Cancel'));
+      expect(c.removed, isEmpty);
+      await tap(tester, remove);
+      await twice(tester, confirm);
+      expect(c.removed, ['second::cache']);
+      expect(tester.widget<TextButton>(remove).onPressed, isNull);
+      c.removal.complete();
+      await tester.pumpAndSettle();
+      expect(row, findsNothing);
+      expect(find.byKey(const ValueKey('details-local::next')), findsNothing);
+      expect(find.byKey(const ValueKey('local::next')), findsOneWidget);
+    });
+  }
+
+  testWidgets(
+    'a stale confirmation does not affect a device that went offline',
+    (tester) async {
+      final c = await home(tester, 390);
+      await tap(tester, row);
+      await tap(tester, remove);
+      c.peerConnections.clear();
+      await tester.pumpAndSettle();
+      await tap(tester, confirm);
+      expect(c.removed, isEmpty);
+      expect(tester.widget<TextButton>(remove).onPressed, isNull);
+    },
+  );
+
+  testWidgets(
+    'busy connect consumes a repeat tap and keeps selection unchanged',
+    (tester) async {
+      final c = await home(tester, 600);
+      c.connecting = Completer<void>();
+      await twice(tester, find.byKey(const ValueKey('quick-$id')));
+      expect(c.connectionCount, 1);
+      c.connecting!.complete();
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Collapse details'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'production device controls and settings preserve the service workspace',
+    (tester) async {
+      final c = await home(tester, 390);
+      await tap(tester, find.text('All services'));
+      await tap(tester, find.text('Add device'));
+      expect(find.text('Discover via mDNS'), findsOneWidget);
+      await tap(tester, find.byTooltip('Close'));
+      await tap(tester, find.text('All services'));
+      await tap(tester, find.text('Home').last);
+      await tap(tester, find.byTooltip('Device details'));
+      expect(find.text('Rename'), findsOneWidget);
+      expect(find.text('Remove device'), findsOneWidget);
+      expect(find.text('Trust device'), findsOneWidget);
+      await tap(tester, find.byTooltip('Close'));
+      await tester.enterText(find.byType(TextField), 'cache');
+      await tester.pumpAndSettle();
+      await tap(tester, row);
+      await tap(tester, find.text('Advanced'));
+      expect(find.text('Runtime Capability'), findsOneWidget);
+      await tester.ensureVisible(find.text('Settings'));
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('Settings'));
+      c.trustedDevices.add(c.addressBook.single);
+      final trusted = find.text('Trusted devices');
+      await tester.ensureVisible(trusted);
+      await tester.pumpAndSettle();
+      await tap(tester, trusted);
+      expect(find.text('Revoke'), findsOneWidget);
+      await tap(tester, find.byTooltip('Close'));
+      await tester.ensureVisible(find.widgetWithText(Tab, 'Services'));
+      await tester.pumpAndSettle();
+      await tap(tester, find.widgetWithText(Tab, 'Services'));
+      expect(find.byTooltip('Collapse details'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'cache',
+      );
+    },
+  );
+
+  testWidgets('resizing the workspace retains the scroll position', (
+    tester,
+  ) async {
+    final c = await home(tester, 1200);
+    c.localServices.addAll(
+      List.generate(
+        40,
+        (i) =>
+            LocalServiceView.fromJson({'name': 'service-$i', 'running': true}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final list = find.byKey(const PageStorageKey('directory'));
+    double offset() => tester.widget<CustomScrollView>(list).controller!.offset;
+    await tester.drag(list, const Offset(0, -640));
+    await tester.pumpAndSettle();
+    final before = offset();
+    expect(before, greaterThan(400));
+    tester.view.physicalSize = const Size(390, 850);
+    await tester.pumpAndSettle();
+    expect(offset(), closeTo(before, 1));
+  });
 }

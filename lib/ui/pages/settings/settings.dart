@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:fungi_app/app/build_info.dart';
 import 'package:fungi_app/app/controllers/fungi_controller.dart';
 import 'package:fungi_app/app/controllers/log_viewer_controller.dart';
+import 'package:fungi_app/ui/pages/home/directory_devices.dart';
 import 'package:fungi_app/ui/pages/settings/relay_settings_dialog.dart';
 import 'package:fungi_app/ui/pages/settings/log_viewer_dialog.dart';
 import 'package:get/get.dart';
@@ -119,6 +120,12 @@ class Settings extends GetView<FungiController> {
           SettingsSection(
             title: Text('Network'),
             tiles: <SettingsTile>[
+              SettingsTile.navigation(
+                leading: const Icon(Icons.shield_outlined),
+                title: const Text('Trusted devices'),
+                onPressed: (context) =>
+                    DirectoryDevices(controller).showTrustList(context),
+              ),
               SettingsTile.navigation(
                 leading: Icon(Icons.hub),
                 title: Text('Relay Configuration'),

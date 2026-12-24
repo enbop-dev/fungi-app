@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:fungi_app/app/build_info.dart';
 import 'package:fungi_app/ui/pages/home/dashboard_page.dart';
 import 'package:fungi_app/ui/pages/home/local_services_page.dart';
-import 'package:fungi_app/ui/pages/home/node_management_page.dart';
 import 'package:fungi_app/ui/pages/settings/settings.dart';
 import 'package:fungi_app/ui/widgets/text.dart';
 import 'package:fungi_app/ui/widgets/service_overlay.dart';
@@ -51,7 +50,7 @@ class LabeledText extends StatelessWidget {
               Text(
                 value,
                 style: style,
-                softWrap: true,
+                maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
         ),
@@ -66,6 +65,7 @@ class HomeHeader extends GetView<FungiController> {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final compact = MediaQuery.sizeOf(context).width < 480;
     final statusBarHeight = MediaQuery.of(context).viewPadding.top;
     final isDevChannel = !AppBuildInfo.isStable;
     final headerColor = isDevChannel
@@ -93,160 +93,188 @@ class HomeHeader extends GetView<FungiController> {
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Padding(
-                  padding: const EdgeInsets.symmetric(
+                  padding: EdgeInsets.symmetric(
                     vertical: 5,
-                    horizontal: 20,
+                    horizontal: compact ? 6 : 20,
                   ),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(16),
                     onTap: controller.openDocumentation,
                     child: Image.asset(
                       'assets/images/logo.png',
-                      width: 50,
-                      height: 50,
+                      width: compact ? 32 : 50,
+                      height: compact ? 32 : 50,
                       color: isDevChannel ? _devLogoColor : colorScheme.primary,
                     ),
                   ),
                 ),
-                Column(
-                  mainAxisAlignment: MainAxisAlignment.start,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (isDevChannel)
-                      LabeledText(
-                        label: 'Channel',
-                        labelStyle: TextStyle(
-                          fontSize: 12,
-                          color: headerAccentColor,
-                          fontWeight: FontWeight.bold,
-                        ),
-                        value: 'Dev',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: headerTextColor,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    if (!controller.daemonConnectionState.value.isDisabled) ...[
-                      LabeledText(
-                        label: 'Hostname',
-                        labelStyle: TextStyle(
-                          fontSize: 12,
-                          color: headerAccentColor,
-                          fontWeight: FontWeight.bold,
-                        ),
-                        value: controller.hostname.value.isEmpty
-                            ? "Unknown"
-                            : controller.hostname.value,
-                        style: TextStyle(fontSize: 12, color: headerTextColor),
-                      ),
-                      LabeledText(
-                        label: 'Device ID',
-                        labelStyle: TextStyle(
-                          fontSize: 12,
-                          color: headerAccentColor,
-                          fontWeight: FontWeight.bold,
-                        ),
-                        value: controller.peerId.value.length >= 5
-                            ? controller.peerId.value.substring(0, 5)
-                            : controller.peerId.value,
-                        valueWidget: TruncatedId(
-                          id: controller.peerId.value,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: headerTextColor,
-                          ),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 2),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.center,
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 400),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Container(
-                          width: 120,
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            controller.daemonManagedExternally.value
-                                ? 'Daemon session'
-                                : 'Service state',
-                            style: TextStyle(
+                        if (isDevChannel)
+                          LabeledText(
+                            labelWidth: compact ? 96 : 120,
+                            label: 'Channel',
+                            labelStyle: TextStyle(
                               fontSize: 12,
                               color: headerAccentColor,
                               fontWeight: FontWeight.bold,
                             ),
-                          ),
-                        ),
-                        Text(
-                          ':  ',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: headerAccentColor,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        if (!controller.daemonConnectionState.value.isDisabled)
-                          Text(
-                            controller.daemonManagedExternally.value
-                                ? 'CONNECTED'
-                                : (controller
-                                          .daemonConnectionState
-                                          .value
-                                          .isConnected
-                                      ? 'ON'
-                                      : 'OFF'),
+                            value: 'Dev',
                             style: TextStyle(
                               fontSize: 12,
-                              color:
-                                  controller
-                                      .daemonConnectionState
-                                      .value
-                                      .isConnected
-                                  ? Colors.green
-                                  : Colors.red,
+                              color: headerTextColor,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                        const SizedBox(width: 8),
-                        if (controller.daemonManagedExternally.value)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
+                        if (!controller
+                            .daemonConnectionState
+                            .value
+                            .isDisabled) ...[
+                          LabeledText(
+                            labelWidth: compact ? 96 : 120,
+                            label: 'Hostname',
+                            labelStyle: TextStyle(
+                              fontSize: 12,
+                              color: headerAccentColor,
+                              fontWeight: FontWeight.bold,
                             ),
-                            decoration: BoxDecoration(
-                              color: headerPillColor,
-                              borderRadius: BorderRadius.circular(999),
+                            value: controller.hostname.value.isEmpty
+                                ? "Unknown"
+                                : controller.hostname.value,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: headerTextColor,
                             ),
-                            child: Text(
-                              'External',
+                          ),
+                          LabeledText(
+                            labelWidth: compact ? 96 : 120,
+                            label: 'Device ID',
+                            labelStyle: TextStyle(
+                              fontSize: 12,
+                              color: headerAccentColor,
+                              fontWeight: FontWeight.bold,
+                            ),
+                            value: controller.peerId.value.length >= 5
+                                ? controller.peerId.value.substring(0, 5)
+                                : controller.peerId.value,
+                            valueWidget: TruncatedId(
+                              id: controller.peerId.value,
                               style: TextStyle(
-                                fontSize: 11,
-                                color: headerPillTextColor,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          )
-                        else
-                          SizedBox(
-                            height: 18,
-                            child: FittedBox(
-                              fit: BoxFit.fill,
-                              child: Switch(
-                                value: controller.isDaemonEnabled.value,
-                                onChanged: (value) async {
-                                  await controller.toggleDaemon();
-                                },
-                                materialTapTargetSize:
-                                    MaterialTapTargetSize.shrinkWrap,
-                                padding: EdgeInsets.zero,
+                                fontSize: 12,
+                                color: headerTextColor,
                               ),
                             ),
                           ),
+                        ],
+                        const SizedBox(height: 2),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Container(
+                              width: compact ? 96 : 120,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                controller.daemonManagedExternally.value
+                                    ? (compact ? 'External' : 'Daemon session')
+                                    : 'Service state',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: headerAccentColor,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              ':  ',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: headerAccentColor,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            if (!controller
+                                .daemonConnectionState
+                                .value
+                                .isDisabled)
+                              Flexible(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    controller.daemonManagedExternally.value
+                                        ? (controller
+                                                  .daemonConnectionState
+                                                  .value
+                                                  .isConnected
+                                              ? 'CONNECTED'
+                                              : 'OFFLINE')
+                                        : (controller
+                                                  .daemonConnectionState
+                                                  .value
+                                                  .isConnected
+                                              ? 'ON'
+                                              : 'OFF'),
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color:
+                                          controller
+                                              .daemonConnectionState
+                                              .value
+                                              .isConnected
+                                          ? Colors.green
+                                          : Colors.red,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            const SizedBox(width: 8),
+                            if (controller.daemonManagedExternally.value &&
+                                !compact)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: headerPillColor,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  'External',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: headerPillTextColor,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              )
+                            else if (!controller.daemonManagedExternally.value)
+                              SizedBox(
+                                height: 18,
+                                child: FittedBox(
+                                  fit: BoxFit.fill,
+                                  child: Switch(
+                                    value: controller.isDaemonEnabled.value,
+                                    onChanged: (value) async {
+                                      await controller.toggleDaemon();
+                                    },
+                                    materialTapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    padding: EdgeInsets.zero,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
                       ],
                     ),
-                    const SizedBox(height: 4),
-                  ],
+                  ),
                 ),
               ],
             ),
@@ -277,7 +305,7 @@ class HomePage extends StatelessWidget {
             child: ServiceOverlay(
               child: DefaultTabController(
                 initialIndex: 0,
-                length: 4,
+                length: 3,
                 child: Column(
                   children: [
                     Container(
@@ -285,11 +313,16 @@ class HomePage extends StatelessWidget {
                       child: TabBar(
                         tabs: const <Widget>[
                           Tab(text: "Services", height: 30),
-                          Tab(text: "Devices", height: 30),
                           Tab(text: "Advanced", height: 30),
                           Tab(text: "Settings", height: 30),
                         ],
                         isScrollable: true,
+                        tabAlignment: TabAlignment.start,
+                        labelPadding: EdgeInsets.symmetric(
+                          horizontal: MediaQuery.sizeOf(context).width < 480
+                              ? 10
+                              : 16,
+                        ),
                         indicatorColor: tabIndicatorColor,
                         labelColor: isDevChannel ? Colors.white : null,
                         unselectedLabelColor: isDevChannel
@@ -301,7 +334,6 @@ class HomePage extends StatelessWidget {
                       child: const TabBarView(
                         children: <Widget>[
                           DashboardPage(),
-                          NodeManagementPage(),
                           AdvancedPage(),
                           Settings(),
                         ],

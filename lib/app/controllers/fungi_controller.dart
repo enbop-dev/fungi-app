@@ -149,12 +149,27 @@ class FungiController extends GetxController {
   final localServicesError = ''.obs;
   final availableServicesError = ''.obs;
   final _availableServicesFallbackPeers = <String>{};
+  // Full refreshes and post-action refreshes overlap. Only the latest request
+  // for each peer may publish its snapshot, including errors and loading state.
+  final _accessRequests = <String, Object>{};
+  final _inventoryRequests = <String, Object>{};
+  int _loadingAccessRequests = 0;
+  int _localRequest = 0;
+  int _nodeRequest = 0;
+  int _addressBookRequest = 0;
+  Timer? _sessionCheck;
+  int _session = 0;
+  int _trustedRequest = 0;
+  final Future<FungiDaemonClient> Function() _discoverDaemon;
   final relayConfig = const RelayConfigView.empty().obs;
   final relayConfigLoading = false.obs;
   final relayConfigError = ''.obs;
   final relayConfigNotice = ''.obs;
 
-  FungiController() : fungiClient = fungiDaemonClientPlaceholder() {
+  FungiController({
+    Future<FungiDaemonClient> Function() discoverDaemon = getFungiClient,
+  }) : _discoverDaemon = discoverDaemon,
+       fungiClient = fungiDaemonClientPlaceholder() {
     daemonManager = DaemonServiceManager.create();
   }
 
@@ -194,6 +209,9 @@ class FungiController extends GetxController {
 
   @override
   void onClose() {
+    ++_session;
+    _sessionCheck?.cancel();
+    unawaited(closeFungiClient(fungiClient));
     if (Platform.isAndroid) {
       FlutterForegroundTask.removeTaskDataCallback(onReceiveTaskData);
       setDaemonProcessExitCallback(null);
@@ -216,6 +234,7 @@ class FungiController extends GetxController {
     isDaemonEnabled.value = false;
     saveDaemonEnabledState(false);
     daemonConnectionState.value = DaemonConnectionState.failed;
+    _resetDirectory();
     daemonError.value = 'Daemon process crashed (exit code: $exitCode)';
 
     Get.snackbar(
@@ -397,7 +416,74 @@ class FungiController extends GetxController {
     await startDaemon();
   }
 
+  void _resetDirectory() {
+    ++_session;
+    _sessionCheck?.cancel();
+    unawaited(closeFungiClient(fungiClient));
+    fungiClient = fungiDaemonClientPlaceholder();
+    ++_trustedRequest;
+    ++_localRequest;
+    ++_nodeRequest;
+    ++_addressBookRequest;
+    _accessRequests.clear();
+    _inventoryRequests.clear();
+    _availableServicesFallbackPeers.clear();
+    _loadingAccessRequests = 0;
+    availableServicesLoading.value = false;
+    remoteServicePendingActions.clear();
+    localServicePendingActions.clear();
+    localServicesLoading.value = false;
+    nodeManagementLoading.value = false;
+    localServices.value = [];
+    peerConnections.clear();
+    peerDeviceServices.clear();
+    peerDeviceServicesLoading.clear();
+    peerDeviceServicesErrors.clear();
+    peerRemoteServices.clear();
+    trustedDevices.value = [];
+    addressBook.value = [];
+  }
+
+  // External daemons can restart on a new port without a process-exit signal.
+  // Retry goes through initFungi and discovers the endpoint again.
+  void _handleSessionError(Object error, FungiDaemonClient client) {
+    if (!identical(client, fungiClient) ||
+        !daemonManagedExternally.value ||
+        !daemonConnectionState.value.isConnected ||
+        error is! grpc.GrpcError ||
+        error.code != grpc.StatusCode.unavailable) {
+      return;
+    }
+    _resetDirectory();
+    _setDaemonError(
+      'Lost contact with the external daemon. Retry to reconnect.',
+    );
+  }
+
+  Future<void> _checkExternalDaemon(FungiDaemonClient client) async {
+    if (client != fungiClient || !daemonManagedExternally.value) return;
+    try {
+      await client.version(
+        Empty(),
+        options: grpc.CallOptions(timeout: const Duration(seconds: 3)),
+      );
+    } catch (error) {
+      _handleSessionError(error, client);
+    }
+  }
+
+  void _watchExternalDaemon() {
+    _sessionCheck?.cancel();
+    if (!daemonManagedExternally.value) return;
+    final client = fungiClient;
+    _sessionCheck = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => _checkExternalDaemon(client),
+    );
+  }
+
   void _clearDaemonState() {
+    _resetDirectory();
     daemonConnectionState.value = DaemonConnectionState.disabled;
     daemonError.value = '';
     connectedDaemonVersion.value = '';
@@ -418,6 +504,7 @@ class FungiController extends GetxController {
   }
 
   String get daemonSessionSummary {
+    if (daemonConnectionState.value.isFailed) return 'Daemon connection lost.';
     if (daemonManagedExternally.value) {
       final version = connectedDaemonVersion.value.trim();
       return version.isEmpty
@@ -562,13 +649,19 @@ class FungiController extends GetxController {
   }
 
   Future<void> updateTrustedDevices() async {
-    trustedDevices.value = (await fungiClient.listTrustedDevices(
-      Empty(),
-    )).devices;
+    final request = ++_trustedRequest;
+    final result = await fungiClient.listTrustedDevices(Empty());
+    if (request == _trustedRequest) trustedDevices.value = result.devices;
   }
 
   Future<void> updateAddressBook() async {
-    addressBook.value = (await fungiClient.listDevices(Empty())).devices;
+    final request = ++_addressBookRequest;
+    final result = await fungiClient.listDevices(Empty());
+    if (request != _addressBookRequest) return;
+    addressBook.value = result.devices;
+    final saved = addressBook.map((peer) => peer.peerId).toSet();
+    _accessRequests.removeWhere((id, _) => !saved.contains(id));
+    _inventoryRequests.removeWhere((id, _) => !saved.contains(id));
   }
 
   Future<void> addTrustedDevice(DeviceInfo peerInfo) async {
@@ -631,6 +724,13 @@ class FungiController extends GetxController {
   Future<void> deleteDevice(String peerId) async {
     try {
       await removeAddressBookPeer(peerId);
+      // RemoveDevice also revokes trust and forgets the device's accesses.
+      ++_trustedRequest;
+      trustedDevices.value = trustedDevices
+          .where((device) => device.peerId != peerId)
+          .toList();
+      peerRemoteServices.remove(peerId);
+      _availableServicesFallbackPeers.remove(peerId);
       final nextDeviceServices = Map<String, List<LocalServiceView>>.from(
         peerDeviceServices,
       )..remove(peerId);
@@ -666,54 +766,80 @@ class FungiController extends GetxController {
       return;
     }
 
+    _resetDirectory();
+    final session = _session;
+    final external = daemonManagedExternally.value;
+    final attempts = external ? 1 : 5;
     daemonConnectionState.value = DaemonConnectionState.connecting;
     daemonError.value = '';
 
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < attempts; i++) {
+      FungiDaemonClient? candidate;
       try {
-        fungiClient = await getFungiClient();
-        final daemonVersionResponse = await fungiClient.version(Empty());
-        final daemonVersion = daemonVersionResponse.version;
-        if (!_isCompatibleDaemonVersion(daemonVersion)) {
-          throw StateError(_buildIncompatibleDaemonMessage(daemonVersion));
+        candidate = await _discoverDaemon();
+        final options = grpc.CallOptions(timeout: const Duration(seconds: 3));
+        final version = await candidate.version(Empty(), options: options);
+        if (!_isCompatibleDaemonVersion(version.version)) {
+          throw StateError(_buildIncompatibleDaemonMessage(version.version));
         }
-        connectedDaemonVersion.value = daemonVersion;
-        connectedDaemonBuildDetails.value = _buildDaemonDetailsLabel(
-          daemonVersionResponse,
-        );
+        final id = (await candidate.peerId(Empty(), options: options)).peerId;
+        final path = (await candidate.configFilePath(
+          Empty(),
+          options: options,
+        )).configFilePath;
+        if (external &&
+            (id.isEmpty ||
+                path.isEmpty ||
+                (peerId.value.isNotEmpty && peerId.value != id) ||
+                (configFilePath.value.isNotEmpty &&
+                    configFilePath.value != path))) {
+          throw StateError(
+            'The device ID or configuration path changed. Reconnect the original daemon.',
+          );
+        }
+        final host = (await candidate.hostname(
+          Empty(),
+          options: options,
+        )).hostname;
+        if (session != _session) {
+          await closeFungiClient(candidate);
+          return;
+        }
+        unawaited(closeFungiClient(fungiClient));
+        fungiClient = candidate;
+        peerId.value = id;
+        configFilePath.value = path;
+        hostname.value = host;
+        connectedDaemonVersion.value = version.version;
+        connectedDaemonBuildDetails.value = _buildDaemonDetailsLabel(version);
         daemonConnectionState.value = DaemonConnectionState.connected;
         break;
       } catch (e) {
-        if (i < 4) {
-          debugPrint('Connection attempt ${i + 1} failed, retrying...');
+        if (candidate != null) await closeFungiClient(candidate);
+        if (session != _session) return;
+        if (i + 1 < attempts) {
           await Future.delayed(Duration(seconds: i + 1));
+          if (session != _session) return;
           continue;
         }
-        debugPrint('Failed to connect to daemon after 5 attempts: $e');
-        daemonConnectionState.value = DaemonConnectionState.failed;
-        daemonError.value = e.toString();
-        await _handleStartupFailureAndStopService(e.toString());
+        _setDaemonError(
+          external && e is! StateError
+              ? 'External daemon unavailable. Start it and retry.'
+              : e.toString(),
+        );
+        if (!external) await _handleStartupFailureAndStopService(e.toString());
         return;
       }
     }
 
-    if (daemonConnectionState.value != DaemonConnectionState.connected) {
-      return;
-    }
-
     try {
-      peerId.value = (await fungiClient.peerId(Empty())).peerId;
-      debugPrint('Device ID: ${peerId.value}');
-
-      hostname.value = (await fungiClient.hostname(Empty())).hostname;
-
-      configFilePath.value = (await fungiClient.configFilePath(
-        Empty(),
-      )).configFilePath;
       logDirPath.value = _deriveLogDirPath(configFilePath.value);
       await updateTrustedDevices();
+      if (session != _session) return;
       await updateAddressBook();
+      if (session != _session) return;
       await refreshRelayConfig();
+      if (session != _session) return;
       await Future.wait([
         refreshLocalServicesData(),
         refreshAvailableServicesData(cached: true),
@@ -721,13 +847,27 @@ class FungiController extends GetxController {
         refreshNodeManagementData(refreshDeviceServices: false),
         refreshRuntimeConfig(),
       ]);
-      _refreshPeerDeviceServicesInBackground();
+      if (session != _session || !daemonConnectionState.value.isConnected) {
+        return;
+      }
+      _watchExternalDaemon();
+      unawaited(_refreshLiveDirectory());
     } catch (e) {
-      daemonConnectionState.value = DaemonConnectionState.failed;
-      daemonError.value = e.toString();
-      peerId.value = 'error';
+      if (session != _session) return;
+      _resetDirectory();
+      _setDaemonError(e.toString());
       debugPrint('Failed to init, error: $e');
     }
+  }
+
+  Future<void> _refreshLiveDirectory() async {
+    final client = fungiClient;
+    await refreshPeerDeviceServicesData();
+    if (client != fungiClient || !daemonConnectionState.value.isConnected) {
+      return;
+    }
+    // A live lookup can establish a connection after the cached startup pass.
+    await refreshNodeManagementData(refreshDeviceServices: false);
   }
 
   Future<void> refreshRelayConfig() async {
@@ -871,6 +1011,8 @@ class FungiController extends GetxController {
       return ExistingDaemonCheckResult.incompatible(version);
     } catch (_) {
       return const ExistingDaemonCheckResult.absent();
+    } finally {
+      await closeFungiClient(client);
     }
   }
 
@@ -1152,6 +1294,7 @@ class FungiController extends GetxController {
   }
 
   Future<void> retryConnection() async {
+    if (daemonConnectionState.value.isConnecting) return;
     await initFungi();
   }
 
@@ -1172,20 +1315,25 @@ class FungiController extends GetxController {
   }
 
   Future<void> refreshLocalServicesData() async {
+    final client = fungiClient;
+    final request = ++_localRequest;
     localServicesLoading.value = true;
     localServicesError.value = '';
 
     try {
-      final response = await fungiClient.listServices(Empty());
+      final response = await client.listServices(Empty());
+      if (request != _localRequest) return;
       localServices.value = decodeJsonStringList(
         response.servicesJson,
         LocalServiceView.fromJson,
       );
     } catch (e) {
+      _handleSessionError(e, client);
+      if (request != _localRequest) return;
       localServicesError.value = 'Failed to load local services: $e';
       debugPrint(localServicesError.value);
     } finally {
-      localServicesLoading.value = false;
+      if (request == _localRequest) localServicesLoading.value = false;
     }
   }
 
@@ -1193,20 +1341,44 @@ class FungiController extends GetxController {
     String? peerId,
     bool cached = false,
     bool showLoading = true,
+  }) => _refreshAccesses(
+    peerId: peerId,
+    cached: cached,
+    showLoading: showLoading,
+  );
+
+  Future<void> _refreshAccesses({
+    required String? peerId,
+    required bool cached,
+    required bool showLoading,
+    _DeviceServiceSnapshotResult? liveSnapshot,
   }) async {
+    final client = fungiClient;
+    final request = Object();
+    final peerIds = peerId == null
+        ? addressBook.map((peer) => peer.peerId).toList(growable: false)
+        : <String>[peerId];
+    for (final id in peerIds) {
+      _accessRequests[id] = request;
+    }
+    bool current(String id) =>
+        _accessRequests[id] == request &&
+        addressBook.any((peer) => peer.peerId == id);
     if (showLoading) {
+      _loadingAccessRequests++;
       availableServicesLoading.value = true;
     }
     try {
-      final accessResponse = await fungiClient.listServiceAccesses(
+      final accessResponse = await client.listServiceAccesses(
         ListServiceAccessesRequest()..peerId = peerId ?? '',
       );
-      final attachedAccesses = decodeJsonStringList(
+      if (client != fungiClient) return;
+      final savedAccesses = decodeJsonStringList(
         accessResponse.serviceAccessesJson,
         (json) => json,
       );
       final accessByService = <String, Map<String, dynamic>>{};
-      for (final access in attachedAccesses) {
+      for (final access in savedAccesses) {
         final peerId = access['peer_id'] as String? ?? '';
         final serviceName = access['service_name'] as String? ?? '';
         if (peerId.isEmpty || serviceName.isEmpty) {
@@ -1215,31 +1387,31 @@ class FungiController extends GetxController {
         accessByService['$peerId::$serviceName'] = access;
       }
 
-      final next = peerId == null
-          ? <String, List<RemoteServiceListEntryView>>{}
-          : Map<String, List<RemoteServiceListEntryView>>.from(
-              peerRemoteServices,
-            );
-      final peerIds = peerId == null
-          ? addressBook.map((peer) => peer.peerId).toList(growable: false)
-          : <String>[peerId];
       for (final currentPeerId in peerIds) {
-        if (!addressBook.any((peer) => peer.peerId == currentPeerId)) {
-          next.remove(currentPeerId);
-          _availableServicesFallbackPeers.remove(currentPeerId);
-          continue;
-        }
+        if (!current(currentPeerId)) continue;
         try {
-          final snapshot = await _loadDeviceServiceSnapshot(
-            currentPeerId,
-            refresh: !cached,
-            timeout: _deviceServiceSnapshotRequestTimeout,
-          );
+          final snapshot =
+              liveSnapshot ??
+              await _loadDeviceServiceSnapshot(
+                currentPeerId,
+                refresh: !cached,
+                timeout: _deviceServiceSnapshotRequestTimeout,
+              );
+          if (!current(currentPeerId)) continue;
           if (snapshot.error.isNotEmpty) {
             _availableServicesFallbackPeers.add(currentPeerId);
           } else {
             _availableServicesFallbackPeers.remove(currentPeerId);
           }
+          // ListServiceAccesses returns saved preferences even after detach.
+          // Only retain listeners acknowledged by this daemon session, never
+          // infer a live listener from the presence of a preferred port.
+          final active = {
+            for (final s
+                in peerRemoteServices[currentPeerId] ??
+                    const <RemoteServiceListEntryView>[])
+              if (s.accessAttached) s.serviceName: s.localAccessEndpoints,
+          };
           final services = decodeJsonStringList(snapshot.servicesJson, (
             serviceJson,
           ) {
@@ -1249,38 +1421,63 @@ class FungiController extends GetxController {
                 '';
             final access = accessByService['$currentPeerId::$serviceName'];
 
-            return RemoteServiceListEntryView.fromJson(
+            final entry = RemoteServiceListEntryView.fromJson(
               Map<String, dynamic>.from(serviceJson)
                 ..['display_name'] = serviceName
                 ..['service_name'] = serviceName
                 ..['service_id'] = serviceName
-                ..['access_attached'] = access != null
+                ..['access_attached'] = false
                 ..['remote_endpoints'] = serviceJson['endpoints'] ?? const []
                 ..['local_access_endpoints'] = access?['endpoints'] ?? const [],
             );
+            final listeners = active[serviceName];
+            if (listeners == null) return entry;
+            return entry.withAccess([
+              for (final saved in entry.localAccessEndpoints)
+                if (listeners.any(
+                  (e) =>
+                      e.name == saved.name &&
+                      e.localHost == saved.localHost &&
+                      e.localPort == saved.localPort,
+                ))
+                  saved,
+            ]);
           });
-          next[currentPeerId] = services;
+          peerRemoteServices[currentPeerId] = services;
         } catch (e) {
           debugPrint(
             'Failed to load device service snapshot for $currentPeerId: $e',
           );
-          next.putIfAbsent(currentPeerId, () => const []);
+          if (current(currentPeerId)) {
+            _availableServicesFallbackPeers.add(currentPeerId);
+          }
         }
       }
-      peerRemoteServices.value = next;
+      if (client != fungiClient) return;
       if (peerId == null) {
-        _availableServicesFallbackPeers.retainAll(peerIds);
+        final saved = addressBook.map((peer) => peer.peerId).toSet();
+        peerRemoteServices.removeWhere((id, _) => !saved.contains(id));
+        _availableServicesFallbackPeers.retainAll(saved);
       }
-      _syncAvailableServicesError();
+      if (peerIds.any(current) || addressBook.isEmpty) {
+        _syncAvailableServicesError();
+      }
     } catch (e) {
+      _handleSessionError(e, client);
+      if (client != fungiClient) return;
+      if (!peerIds.any(current) && addressBook.isNotEmpty) return;
       if (peerId == null) {
         availableServicesError.value = 'Failed to load available services: $e';
         debugPrint(availableServicesError.value);
       } else {
+        _availableServicesFallbackPeers.add(peerId);
+        _syncAvailableServicesError();
         debugPrint('Failed to load available services for $peerId: $e');
       }
     } finally {
-      if (showLoading) {
+      if (showLoading &&
+          identical(client, fungiClient) &&
+          --_loadingAccessRequests == 0) {
         availableServicesLoading.value = false;
       }
     }
@@ -1295,13 +1492,15 @@ class FungiController extends GetxController {
   Future<void> refreshNodeManagementData({
     bool refreshDeviceServices = true,
   }) async {
+    final client = fungiClient;
+    final request = ++_nodeRequest;
     nodeManagementLoading.value = true;
 
     try {
       await updateAddressBook();
-      final response = await fungiClient.listConnections(
-        ListConnectionsRequest(),
-      );
+      if (request != _nodeRequest) return;
+      final response = await client.listConnections(ListConnectionsRequest());
+      if (request != _nodeRequest) return;
       final grouped = <String, List<ConnectionSnapshot>>{};
       for (final connection in response.connections) {
         grouped.putIfAbsent(connection.peerId, () => []).add(connection);
@@ -1311,9 +1510,10 @@ class FungiController extends GetxController {
         await refreshPeerDeviceServicesData(cached: false);
       }
     } catch (e) {
+      _handleSessionError(e, client);
       debugPrint('Failed to refresh node management data: $e');
     } finally {
-      nodeManagementLoading.value = false;
+      if (request == _nodeRequest) nodeManagementLoading.value = false;
     }
   }
 
@@ -1340,6 +1540,8 @@ class FungiController extends GetxController {
     String peerId, {
     required bool cached,
   }) async {
+    final request = _inventoryRequests[peerId] = Object();
+    final previousAccessRequest = _accessRequests[peerId];
     _setPeerDeviceServicesLoading(peerId, true);
     _setPeerDeviceServicesError(peerId, '');
 
@@ -1349,11 +1551,23 @@ class FungiController extends GetxController {
         refresh: !cached,
         timeout: _remotePeerServicesRequestTimeout,
       );
+      if (_inventoryRequests[peerId] != request) return;
       final services = decodeJsonStringList(
         snapshot.servicesJson,
         LocalServiceView.fromJson,
       )..sort((left, right) => left.name.compareTo(right.name));
       _setPeerDeviceServices(peerId, services);
+      // The live inventory contains the advertised endpoints too. Reuse it
+      // when the cold cache is empty, without superseding a newer access RPC.
+      if (!cached && previousAccessRequest == _accessRequests[peerId]) {
+        await _refreshAccesses(
+          peerId: peerId,
+          cached: true,
+          showLoading: false,
+          liveSnapshot: snapshot,
+        );
+      }
+      if (_inventoryRequests[peerId] != request) return;
       if (snapshot.error.isNotEmpty) {
         _setPeerDeviceServicesError(
           peerId,
@@ -1361,13 +1575,16 @@ class FungiController extends GetxController {
         );
       }
     } catch (e) {
+      if (_inventoryRequests[peerId] != request) return;
       debugPrint('Failed to load device service snapshot for $peerId: $e');
       if (!peerDeviceServices.containsKey(peerId)) {
         _setPeerDeviceServices(peerId, const []);
       }
       _setPeerDeviceServicesError(peerId, e.toString());
     } finally {
-      _setPeerDeviceServicesLoading(peerId, false);
+      if (_inventoryRequests[peerId] == request) {
+        _setPeerDeviceServicesLoading(peerId, false);
+      }
     }
   }
 
@@ -1502,29 +1719,86 @@ class FungiController extends GetxController {
     return _matchRemoteServiceForPeer(peerId, serviceName);
   }
 
+  void _publishAccess(
+    String peerId,
+    String name,
+    List<ServiceAccessEndpointView> endpoints,
+  ) {
+    final services = peerRemoteServices[peerId];
+    if (services == null) return;
+    // Invalidate any preference read started before the completed mutation.
+    _accessRequests[peerId] = Object();
+    peerRemoteServices[peerId] = [
+      for (final service in services)
+        if (service.serviceName == name)
+          service.withAccess(endpoints)
+        else
+          service,
+    ];
+  }
+
+  Future<void> _attachAccess(String peerId, String name) async {
+    final client = fungiClient;
+    final response = await client.attachServiceAccess(
+      AttachServiceAccessRequest()
+        ..peerId = peerId
+        ..serviceName = name,
+    );
+    if (client != fungiClient || remoteServiceForPeer(peerId, name) == null) {
+      throw StateError('Daemon session or service changed');
+    }
+    final access = decodeJsonStringObject(
+      response.serviceAccessJson,
+      (json) => json,
+    );
+    if (access == null ||
+        access['peer_id'] != peerId ||
+        access['service_name'] != name) {
+      throw StateError('No matching service access returned');
+    }
+    final endpoints =
+        decodeJsonList(access['endpoints'], ServiceAccessEndpointView.fromJson)
+            .where(
+              (e) =>
+                  e.hasUsableLocalAddress &&
+                  e.localPort <= 65535 &&
+                  e.localHost.isNotEmpty,
+            )
+            .toList();
+    if (endpoints.isEmpty) throw StateError('No local listener returned');
+    _publishAccess(peerId, name, endpoints);
+  }
+
+  Future<void> _reportAccessError(
+    FungiDaemonClient client,
+    String title,
+    Object error,
+  ) async {
+    if (client != fungiClient) return;
+    // A remote peer may be unavailable even when our daemon is healthy.
+    if (error is grpc.GrpcError && error.code == grpc.StatusCode.unavailable) {
+      await _checkExternalDaemon(client);
+    }
+    if (client == fungiClient) Get.snackbar(title, '$error');
+  }
+
   Future<void> attachRemoteServiceAccess({
     required String peerId,
     required String serviceName,
   }) async {
-    final normalizedServiceName = normalizeRemoteServiceName(
-      peerId,
-      serviceName,
-    );
+    final client = fungiClient;
+    final name = normalizeRemoteServiceName(peerId, serviceName);
+    final key = remoteServiceActionKey(peerId, name);
+    if (remoteServicePendingActions.containsKey(key)) return;
+    remoteServicePendingActions[key] = 'connect';
     try {
-      await fungiClient.attachServiceAccess(
-        AttachServiceAccessRequest()
-          ..peerId = peerId
-          ..serviceName = normalizedServiceName,
-      );
-      await refreshAvailableServicesData(
-        peerId: peerId,
-        cached: true,
-        showLoading: false,
-      );
+      await _attachAccess(peerId, name);
       _refreshPeerDeviceServicesInBackground(peerId: peerId);
       Get.snackbar('Success', 'Connected locally');
     } catch (e) {
-      Get.snackbar('Connect failed', '$e');
+      await _reportAccessError(client, 'Connect failed', e);
+    } finally {
+      if (client == fungiClient) remoteServicePendingActions.remove(key);
     }
   }
 
@@ -1532,25 +1806,24 @@ class FungiController extends GetxController {
     required String peerId,
     required String serviceName,
   }) async {
-    final normalizedServiceName = normalizeRemoteServiceName(
-      peerId,
-      serviceName,
-    );
+    final client = fungiClient;
+    final name = normalizeRemoteServiceName(peerId, serviceName);
+    final key = remoteServiceActionKey(peerId, name);
+    if (remoteServicePendingActions.containsKey(key)) return;
+    remoteServicePendingActions[key] = 'disconnect';
     try {
-      await fungiClient.detachServiceAccess(
+      await client.detachServiceAccess(
         DetachServiceAccessRequest()
           ..peerId = peerId
-          ..serviceName = normalizedServiceName,
+          ..serviceName = name,
       );
-      await refreshAvailableServicesData(
-        peerId: peerId,
-        cached: true,
-        showLoading: false,
-      );
-      _refreshPeerDeviceServicesInBackground(peerId: peerId);
+      if (client != fungiClient) return;
+      _publishAccess(peerId, name, const []);
       Get.snackbar('Success', 'Disconnected');
     } catch (e) {
-      Get.snackbar('Disconnect failed', '$e');
+      await _reportAccessError(client, 'Disconnect failed', e);
+    } finally {
+      if (client == fungiClient) remoteServicePendingActions.remove(key);
     }
   }
 
@@ -1558,10 +1831,14 @@ class FungiController extends GetxController {
     required String peerId,
     required String serviceName,
   }) async {
+    final client = fungiClient;
     final normalizedServiceName = normalizeRemoteServiceName(
       peerId,
       serviceName,
     );
+    final key = remoteServiceActionKey(peerId, normalizedServiceName);
+    if (remoteServicePendingActions.containsKey(key)) return;
+    remoteServicePendingActions[key] = 'open';
     try {
       var service = remoteServiceForPeer(peerId, normalizedServiceName);
       if (service == null) {
@@ -1574,22 +1851,10 @@ class FungiController extends GetxController {
         throw Exception('Remote service is not running. Start it first.');
       }
 
-      if (!service.accessAttached) {
-        await fungiClient.attachServiceAccess(
-          AttachServiceAccessRequest()
-            ..peerId = peerId
-            ..serviceName = normalizedServiceName,
-        );
-        await refreshAvailableServicesData(
-          peerId: peerId,
-          cached: true,
-          showLoading: false,
-        );
-        service = remoteServiceForPeer(peerId, normalizedServiceName);
-        if (service == null) {
-          throw Exception('Failed to refresh local access state');
-        }
-      }
+      // Attach is idempotent and also restores a listener closed outside the app.
+      await _attachAccess(peerId, normalizedServiceName);
+      service = remoteServiceForPeer(peerId, normalizedServiceName);
+      if (service == null) throw StateError('Service no longer available');
 
       final uri = remoteWebLaunchUri(service);
       if (uri == null) {
@@ -1604,7 +1869,9 @@ class FungiController extends GetxController {
         throw Exception('Browser launch request was rejected');
       }
     } catch (e) {
-      Get.snackbar('Open failed', '$e');
+      await _reportAccessError(client, 'Open failed', e);
+    } finally {
+      if (client == fungiClient) remoteServicePendingActions.remove(key);
     }
   }
 
@@ -1739,26 +2006,25 @@ class FungiController extends GetxController {
     required String serviceName,
   }) async {
     final actionKey = remoteServiceActionKey(peerId, serviceName);
+    if (remoteServicePendingActions.containsKey(actionKey)) return;
     remoteServicePendingActions[actionKey] = 'start';
     remoteServicePendingActions.refresh();
+    final client = fungiClient;
     try {
       await fungiClient.remoteStartService(
         RemoteServiceNameRequest()
           ..peerId = peerId
           ..name = serviceName,
       );
+      if (client != fungiClient) return;
+      _publishAccess(peerId, serviceName, const []);
       await refreshPeerDeviceServicesData(peerId: peerId);
-      await refreshAvailableServicesData(
-        peerId: peerId,
-        cached: false,
-        showLoading: false,
-      );
+      if (client != fungiClient) return;
       Get.snackbar('Success', 'Remote service started');
     } catch (e) {
-      Get.snackbar('Remote start failed', '$e');
+      await _reportAccessError(client, 'Remote start failed', e);
     } finally {
-      remoteServicePendingActions.remove(actionKey);
-      remoteServicePendingActions.refresh();
+      if (client == fungiClient) remoteServicePendingActions.remove(actionKey);
     }
   }
 
@@ -1767,26 +2033,25 @@ class FungiController extends GetxController {
     required String serviceName,
   }) async {
     final actionKey = remoteServiceActionKey(peerId, serviceName);
+    if (remoteServicePendingActions.containsKey(actionKey)) return;
     remoteServicePendingActions[actionKey] = 'stop';
     remoteServicePendingActions.refresh();
+    final client = fungiClient;
     try {
       await fungiClient.remoteStopService(
         RemoteServiceNameRequest()
           ..peerId = peerId
           ..name = serviceName,
       );
+      if (client != fungiClient) return;
+      _publishAccess(peerId, serviceName, const []);
       await refreshPeerDeviceServicesData(peerId: peerId);
-      await refreshAvailableServicesData(
-        peerId: peerId,
-        cached: false,
-        showLoading: false,
-      );
+      if (client != fungiClient) return;
       Get.snackbar('Success', 'Remote service stopped');
     } catch (e) {
-      Get.snackbar('Remote stop failed', '$e');
+      await _reportAccessError(client, 'Remote stop failed', e);
     } finally {
-      remoteServicePendingActions.remove(actionKey);
-      remoteServicePendingActions.refresh();
+      if (client == fungiClient) remoteServicePendingActions.remove(actionKey);
     }
   }
 
@@ -1795,27 +2060,25 @@ class FungiController extends GetxController {
     required String serviceName,
   }) async {
     final actionKey = remoteServiceActionKey(peerId, serviceName);
+    if (remoteServicePendingActions.containsKey(actionKey)) return;
     remoteServicePendingActions[actionKey] = 'remove';
     remoteServicePendingActions.refresh();
+    final client = fungiClient;
     try {
       await fungiClient.remoteRemoveService(
         RemoteServiceNameRequest()
           ..peerId = peerId
           ..name = serviceName,
       );
-      await refreshPeerDeviceServicesData(peerId: peerId, cached: true);
-      _refreshPeerDeviceServicesInBackground(peerId: peerId);
-      await refreshAvailableServicesData(
-        peerId: peerId,
-        cached: false,
-        showLoading: false,
-      );
+      if (client != fungiClient) return;
+      _publishAccess(peerId, serviceName, const []);
+      await refreshPeerDeviceServicesData(peerId: peerId);
+      if (client != fungiClient) return;
       Get.snackbar('Success', 'Remote service removed');
     } catch (e) {
-      Get.snackbar('Remote remove failed', '$e');
+      await _reportAccessError(client, 'Remote remove failed', e);
     } finally {
-      remoteServicePendingActions.remove(actionKey);
-      remoteServicePendingActions.refresh();
+      if (client == fungiClient) remoteServicePendingActions.remove(actionKey);
     }
   }
 
@@ -1829,7 +2092,7 @@ class FungiController extends GetxController {
 
   Uri? remoteWebLaunchUri(RemoteServiceListEntryView service) {
     final endpoint = service.usableLocalAccessEndpoint;
-    if (!service.isWeb || endpoint == null) {
+    if (!service.isWeb || !service.accessAttached || endpoint == null) {
       return null;
     }
 
@@ -1964,47 +2227,59 @@ class FungiController extends GetxController {
   }
 
   Future<void> startLocalService(String name) async {
+    if (localServicePendingActions.containsKey(name)) return;
     localServicePendingActions[name] = 'start';
     localServicePendingActions.refresh();
+    final client = fungiClient;
     try {
       await fungiClient.startService(ServiceNameRequest()..name = name);
+      if (client != fungiClient) return;
       await refreshLocalServicesPageData();
       Get.snackbar('Success', 'Service started');
     } catch (e) {
+      if (client != fungiClient) return;
+      _handleSessionError(e, client);
       Get.snackbar('Start failed', '$e');
     } finally {
-      localServicePendingActions.remove(name);
-      localServicePendingActions.refresh();
+      if (client == fungiClient) localServicePendingActions.remove(name);
     }
   }
 
   Future<void> stopLocalService(String name) async {
+    if (localServicePendingActions.containsKey(name)) return;
     localServicePendingActions[name] = 'stop';
     localServicePendingActions.refresh();
+    final client = fungiClient;
     try {
       await fungiClient.stopService(ServiceNameRequest()..name = name);
+      if (client != fungiClient) return;
       await refreshLocalServicesPageData();
       Get.snackbar('Success', 'Service stopped');
     } catch (e) {
+      if (client != fungiClient) return;
+      _handleSessionError(e, client);
       Get.snackbar('Stop failed', '$e');
     } finally {
-      localServicePendingActions.remove(name);
-      localServicePendingActions.refresh();
+      if (client == fungiClient) localServicePendingActions.remove(name);
     }
   }
 
   Future<void> removeLocalService(String name) async {
+    if (localServicePendingActions.containsKey(name)) return;
     localServicePendingActions[name] = 'remove';
     localServicePendingActions.refresh();
+    final client = fungiClient;
     try {
       await fungiClient.removeService(ServiceNameRequest()..name = name);
+      if (client != fungiClient) return;
       await refreshLocalServicesPageData();
       Get.snackbar('Success', 'Service removed');
     } catch (e) {
+      if (client != fungiClient) return;
+      _handleSessionError(e, client);
       Get.snackbar('Remove failed', '$e');
     } finally {
-      localServicePendingActions.remove(name);
-      localServicePendingActions.refresh();
+      if (client == fungiClient) localServicePendingActions.remove(name);
     }
   }
 }

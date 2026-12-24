@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:fungi_app/app/controllers/fungi_controller.dart';
 import 'package:fungi_app/app/models/daemon_models.dart';
+import 'package:fungi_app/ui/pages/home/directory_devices.dart';
 import 'package:fungi_app/ui/widgets/create_service_dialog.dart';
 import 'package:fungi_app/ui/widgets/enhanced_card.dart';
 import 'package:fungi_app/ui/widgets/help_tooltip.dart';
@@ -21,6 +22,7 @@ class DashboardPage extends GetView<FungiController> {
         storage.read<List>(_favoritesKey)?.whereType<String>().toSet() ??
         <String>{};
     return Obx(() {
+      final controls = DirectoryDevices(controller);
       final local = DirectoryDevice(
         'This device',
         controller.hostname.value,
@@ -34,12 +36,7 @@ class DashboardPage extends GetView<FungiController> {
 
       for (final peer in controller.addressBook) {
         final id = peer.peerId;
-        final device = DirectoryDevice(
-          controller.peerDisplayLabel(id),
-          peer.hostname,
-          id,
-          online: controller.connectionsForPeer(id).isNotEmpty,
-        );
+        final device = controls.device(peer);
         devices.add(device);
 
         // The managed inventory owns lifecycle state. Advertisements supply
@@ -68,6 +65,13 @@ class DashboardPage extends GetView<FungiController> {
       return ServiceDirectory(
         devices: devices,
         services: services,
+        onAddDevice: () => controls.edit(context, devices),
+        onInspectDevice: (device) => controls.inspect(
+          context,
+          devices,
+          device,
+          services.where((s) => s.device == device).length,
+        ),
         initialFavorites: favorites,
         onFavoritesChanged: (ids) => storage.write(_favoritesKey, ids.toList()),
         title: const Text('Services'),
@@ -164,8 +168,8 @@ class DashboardPage extends GetView<FungiController> {
     final uri = remote != null && remote.isWeb
         ? controller.remoteWebLaunchUri(remote)
         : null;
-    final addresses = remote == null
-        ? _configuredAddresses(managed!)
+    final addresses = remote == null || !remote.accessAttached
+        ? const <DirectoryAddress>[]
         : <DirectoryAddress>[
             if (uri != null)
               (label: 'Local URL', value: uri.toString())
@@ -181,7 +185,7 @@ class DashboardPage extends GetView<FungiController> {
         remote != null &&
         remote.isWeb &&
         (remote.remoteEndpoints.isNotEmpty ||
-            remote.hasUsableLocalAccessAddress);
+            (remote.accessAttached && remote.hasUsableLocalAccessAddress));
     final canConnect =
         remote != null &&
         !remote.isWeb &&
@@ -334,12 +338,6 @@ class _HomeOnboardingPanel extends GetView<FungiController> {
                   onPressed: onCreateService,
                   icon: const Icon(Icons.add_circle),
                   label: const Text('Apply Service'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: () =>
-                      DefaultTabController.of(context).animateTo(1),
-                  icon: const Icon(Icons.device_hub),
-                  label: const Text('Manage Devices'),
                 ),
                 OutlinedButton.icon(
                   onPressed: controller.openDocumentation,

@@ -68,9 +68,11 @@ class DeviceEditor extends StatefulWidget {
     this.device,
     required this.devices,
     this.nearby = const [],
+    this.onDiscover,
   });
   final DirectoryDevice? device;
   final List<DirectoryDevice> devices, nearby;
+  final Future<List<DirectoryDevice>> Function()? onDiscover;
 
   @override
   State<DeviceEditor> createState() => _DeviceEditorState();
@@ -80,7 +82,26 @@ class _DeviceEditorState extends State<DeviceEditor> {
   late final id = TextEditingController(text: widget.device?.peer);
   late final name = TextEditingController(text: widget.device?.name);
   final form = GlobalKey<FormState>();
-  bool discovering = false;
+  bool discovering = false, loading = false;
+  String? discoveryError;
+  late List<DirectoryDevice> nearby = widget.nearby;
+
+  Future<void> discover() async {
+    setState(() => discovering = !discovering);
+    if (!discovering || widget.onDiscover == null) return;
+    setState(() {
+      loading = true;
+      discoveryError = null;
+    });
+    try {
+      nearby = await widget.onDiscover!();
+    } catch (error) {
+      nearby = [];
+      discoveryError = 'Discovery failed: $error';
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
 
   @override
   void dispose() {
@@ -106,12 +127,14 @@ class _DeviceEditorState extends State<DeviceEditor> {
             leading: const Icon(Icons.radar),
             title: const Text('Discover via mDNS'),
             trailing: Icon(discovering ? Icons.expand_less : Icons.expand_more),
-            onTap: () => setState(() => discovering = !discovering),
+            onTap: loading ? null : discover,
           ),
-          if (discovering && widget.nearby.isEmpty)
-            const Text('No new devices found.'),
-          if (discovering)
-            for (final d in widget.nearby)
+          if (loading)
+            const LinearProgressIndicator()
+          else if (discovering && nearby.isEmpty)
+            Text(discoveryError ?? 'No new devices found.')
+          else if (discovering)
+            for (final d in nearby)
               ListTile(
                 title: Text(d.name),
                 subtitle: Text(d.peer),
@@ -318,22 +341,30 @@ class DeviceTrustList extends StatefulWidget {
 
 class _DeviceTrustListState extends State<DeviceTrustList> {
   late final trusted = Map.of(widget.trusted);
+  bool changing = false;
 
   Widget entry(DirectoryDevice device, bool grant) => ListTile(
     contentPadding: EdgeInsets.zero,
     title: Text(device.name),
     subtitle: Text(device.peer),
     trailing: TextButton(
-      onPressed: () async {
-        if (!await widget.onChange(device, grant) || !mounted) return;
-        setState(() {
-          if (grant) {
-            trusted[device.peer] = device;
-          } else {
-            trusted.remove(device.peer);
-          }
-        });
-      },
+      onPressed: changing
+          ? null
+          : () async {
+              if (changing) return;
+              setState(() => changing = true);
+              final changed = await widget.onChange(device, grant);
+              if (!mounted) return;
+              setState(() => changing = false);
+              if (!changed) return;
+              setState(() {
+                if (grant) {
+                  trusted[device.peer] = device;
+                } else {
+                  trusted.remove(device.peer);
+                }
+              });
+            },
       child: Text(grant ? 'Trust' : 'Revoke'),
     ),
   );

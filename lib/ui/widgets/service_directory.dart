@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'service_directory_model.dart';
@@ -41,7 +42,11 @@ class ServiceDirectory extends StatefulWidget {
   State<ServiceDirectory> createState() => _ServiceDirectoryState();
 }
 
-class _ServiceDirectoryState extends State<ServiceDirectory> {
+class _ServiceDirectoryState extends State<ServiceDirectory>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
   List<DirectoryDevice> get devices => widget.devices;
   List<DirectoryService> get services => widget.services;
   late final Set<String> starred = {...widget.initialFavorites};
@@ -51,6 +56,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory> {
   final collapsedMatches = <DirectoryDevice>{};
   bool favorites = false, devicesPage = false, descending = false;
   bool favoritesExpanded = true;
+  bool confirming = false;
   final quickBusy = <String>{};
   String filter = 'All';
   final search = TextEditingController();
@@ -140,6 +146,11 @@ class _ServiceDirectoryState extends State<ServiceDirectory> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
+    return AbsorbPointer(absorbing: confirming, child: buildDirectory(context));
+  }
+
+  Widget buildDirectory(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final wide = size.width >= 880 && size.height >= 480;
     const mobileBarHeight = 68.0;
@@ -207,7 +218,10 @@ class _ServiceDirectoryState extends State<ServiceDirectory> {
                 if (devicesPage)
                   Expanded(child: widget.devicePageBuilder!(chooseDevice))
                 else ...[
-                  Expanded(child: directoryList(wide, sidePanel: sidePanel)),
+                  Expanded(
+                    key: const ValueKey('service-list'),
+                    child: directoryList(wide, sidePanel: sidePanel),
+                  ),
                   if (sidePanel && showDetail) ...[
                     const VerticalDivider(width: 1),
                     SizedBox(width: 270, child: detail(selected!)),
@@ -348,7 +362,11 @@ class _ServiceDirectoryState extends State<ServiceDirectory> {
                 title: Text(s.name),
                 selected: s == selected,
                 onTap: () {
-                  if (!searching) chooseDevice(d);
+                  if (selected?.id == s.id) {
+                    setState(() => selected = null);
+                    return;
+                  }
+                  if (!searching && scope != d) chooseDevice(d);
                   searchFocus.unfocus();
                   setState(() {
                     selected = s;
@@ -960,30 +978,33 @@ class _ServiceDirectoryState extends State<ServiceDirectory> {
         },
         child: Column(
           children: [
-            ListTile(
-              key: ValueKey(s.id),
-              contentPadding: EdgeInsets.zero,
-              minLeadingWidth: 10,
-              horizontalTitleGap: 10,
-              leading: statusLabel(s, compact: true),
-              title: Text(
-                s.name,
-                style: const TextStyle(fontWeight: FontWeight.w500),
+            Semantics(
+              expanded: isSelected,
+              child: ListTile(
+                key: ValueKey(s.id),
+                contentPadding: EdgeInsets.zero,
+                minLeadingWidth: 10,
+                horizontalTitleGap: 10,
+                leading: statusLabel(s, compact: true),
+                title: Text(
+                  s.name,
+                  style: const TextStyle(fontWeight: FontWeight.w500),
+                ),
+                subtitle: Text(
+                  searching || favorites || scope == null
+                      ? deviceLabel(s.device)
+                      : s.kind,
+                  style: !isSelected
+                      ? TextStyle(color: secondaryTextColor)
+                      : null,
+                ),
+                trailing: quickAction(s),
+                selected: isSelected,
+                onTap: () {
+                  searchFocus.unfocus();
+                  setState(() => selected = isSelected ? null : s);
+                },
               ),
-              subtitle: Text(
-                searching || favorites || scope == null
-                    ? deviceLabel(s.device)
-                    : s.kind,
-                style: !isSelected
-                    ? TextStyle(color: secondaryTextColor)
-                    : null,
-              ),
-              trailing: quickAction(s),
-              selected: isSelected,
-              onTap: () {
-                searchFocus.unfocus();
-                setState(() => selected = isSelected ? null : s);
-              },
             ),
             if (expanded) detail(s, compact: true),
             if (!wide || expanded)
@@ -1067,29 +1088,19 @@ class _ServiceDirectoryState extends State<ServiceDirectory> {
     );
   }
 
-  Widget? quickAction(DirectoryService s) {
-    if (s.pending != null || quickBusy.contains(s.id)) {
-      return SizedBox.square(
-        dimension: 44,
-        child: Center(
-          child: s.pending == null
-              ? const SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : Tooltip(
-                  message: s.label,
-                  child: const Icon(Icons.hourglass_top, size: 19),
-                ),
-        ),
-      );
-    }
+  Widget quickAction(DirectoryService s) {
     final action = s.quickAction;
-    if (action == null) return null;
+    final busy = s.busy || quickBusy.contains(s.id);
     final colors = Theme.of(context).colorScheme;
-    return IconButton(
+    final enabled = !busy && action != null;
+    final message = busy
+        ? (s.busy ? s.label : 'Working')
+        : action?.label ??
+              (s.device.online ? 'No action available' : 'Device offline');
+    final tooltip = '$message · ${s.name} · ${deviceLabel(s.device)}';
+    final button = IconButton(
       key: ValueKey('quick-${s.id}'),
-      tooltip: '${action.label} · ${s.name} · ${deviceLabel(s.device)}',
+      tooltip: tooltip,
       style: IconButton.styleFrom(
         fixedSize: const Size.square(40),
         visualDensity: VisualDensity.standard,
@@ -1097,9 +1108,31 @@ class _ServiceDirectoryState extends State<ServiceDirectory> {
         shape: const CircleBorder(),
         foregroundColor: colors.primary,
         backgroundColor: colors.primaryContainer.withValues(alpha: .32),
+        disabledBackgroundColor: colors.surfaceContainerHighest,
       ),
-      icon: Icon(action.icon, size: 19),
-      onPressed: () => runQuickAction(s, action),
+      icon: busy
+          ? const Icon(Icons.hourglass_top, size: 19)
+          : Icon(
+              action?.icon ??
+                  (s.device.online ? Icons.block : Icons.cloud_off_outlined),
+              size: 19,
+            ),
+      onPressed: enabled ? () => runQuickAction(s, action) : null,
+    );
+    // A second tap on the pending shortcut must not select the underlying row.
+    if (!enabled) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        excludeFromSemantics: true,
+        onTap: () {},
+        child: button,
+      );
+    }
+    return Semantics(
+      value: action == ServiceQuickAction.copy
+          ? s.addresses.single.value
+          : null,
+      child: button,
     );
   }
 
@@ -1107,7 +1140,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory> {
     DirectoryService s,
     ServiceQuickAction action,
   ) async {
-    if (quickBusy.contains(s.id)) return;
+    if (quickBusy.contains(s.id) || s.busy || !s.device.online) return;
     searchFocus.unfocus();
     setState(() => quickBusy.add(s.id));
     try {
@@ -1172,8 +1205,78 @@ class _ServiceDirectoryState extends State<ServiceDirectory> {
     }
   }
 
+  Future<void> manage(
+    DirectoryService service,
+    _ManagementAction action,
+  ) async {
+    if (confirming ||
+        quickBusy.contains(service.id) ||
+        service.busy ||
+        !service.device.online) {
+      return;
+    }
+    final route = RawDialogRoute<bool>(
+      barrierDismissible: false,
+      transitionDuration: kDoubleTapTimeout,
+      pageBuilder: (dialog, animation, _) => AlertDialog(
+        scrollable: true,
+        title: Text('${action.label} ${service.name}?'),
+        content: Text(
+          'Device: ${deviceLabel(service.device)}\n${service.device.peer}\n\n${action.note}',
+        ),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (animation.isCompleted && ModalRoute.of(dialog)!.isCurrent) {
+                Navigator.pop(dialog, true);
+              }
+            },
+            child: Text(action.label),
+          ),
+        ],
+      ),
+    );
+    // Flutter's modal barrier ignores pointers during the reverse animation.
+    // Shield the rows until it ends, including after a synchronous removal.
+    setState(() => confirming = true);
+    final confirmed = await Navigator.of(
+      context,
+      rootNavigator: true,
+    ).push(route);
+    await route.completed;
+    if (!mounted) return;
+    setState(() => confirming = false);
+    if (confirmed != true || selected?.id != service.id) return;
+    final latest = services.where((item) => item.id == service.id).firstOrNull;
+    if (latest == null ||
+        latest.busy ||
+        !latest.device.online ||
+        latest.device.peer != service.device.peer ||
+        latest.running != service.running ||
+        quickBusy.contains(service.id)) {
+      return;
+    }
+    final callback = switch (action) {
+      _ManagementAction.remove => latest.onRemove,
+      _ManagementAction.stop => latest.onStop,
+      _ManagementAction.disconnect => latest.onDisconnect,
+    };
+    if (callback == null) return;
+    setState(() => quickBusy.add(service.id));
+    try {
+      await callback();
+    } finally {
+      if (mounted) setState(() => quickBusy.remove(service.id));
+    }
+  }
+
   Widget detail(DirectoryService s, {bool compact = false}) {
-    final busy = s.pending != null || quickBusy.contains(s.id);
+    final busy = s.busy || quickBusy.contains(s.id);
     final offline = !s.device.online;
     final state = s.state.trim();
     final metadata = [
@@ -1184,21 +1287,29 @@ class _ServiceDirectoryState extends State<ServiceDirectory> {
     final management = <Widget>[
       if (s.onDisconnect != null)
         TextButton(
-          onPressed: busy ? null : s.onDisconnect,
+          onPressed: busy || offline
+              ? null
+              : () => manage(s, _ManagementAction.disconnect),
           child: const Text('Disconnect'),
         ),
       if (s.onStop != null)
         TextButton(
-          onPressed: busy || offline ? null : s.onStop,
+          onPressed: busy || offline
+              ? null
+              : () => manage(s, _ManagementAction.stop),
           child: const Text('Stop'),
         ),
       if (s.onRemove != null)
         TextButton(
-          onPressed: busy ? null : s.onRemove,
+          onPressed: busy || offline
+              ? null
+              : () => manage(s, _ManagementAction.remove),
           child: Text(
             'Remove',
             style: TextStyle(
-              color: busy ? null : Theme.of(context).colorScheme.error,
+              color: busy || offline
+                  ? null
+                  : Theme.of(context).colorScheme.error,
             ),
           ),
         ),
@@ -1245,31 +1356,37 @@ class _ServiceDirectoryState extends State<ServiceDirectory> {
       if (offline)
         const Text('Device offline. Reconnect to access this service.'),
       if (s.hint != null) Text(s.hint!),
-      if (s.onStart != null)
+      if (s.onStart != null && s.status != 'Unknown')
         FilledButton.icon(
           icon: Icon(ServiceQuickAction.start.icon, size: 18),
-          onPressed: busy || offline ? null : s.onStart,
+          onPressed: busy || offline
+              ? null
+              : () => runQuickAction(s, ServiceQuickAction.start),
           label: const Text('Start service'),
         ),
       if (s.onOpen != null)
         FilledButton.icon(
           icon: Icon(ServiceQuickAction.open.icon, size: 18),
-          onPressed: busy || offline ? null : s.onOpen,
+          onPressed: busy || offline
+              ? null
+              : () => runQuickAction(s, ServiceQuickAction.open),
           label: const Text('Open web service'),
         ),
       if (s.onConnect != null)
         FilledButton.icon(
           icon: Icon(ServiceQuickAction.connect.icon, size: 18),
-          onPressed: busy || offline ? null : s.onConnect,
+          onPressed: busy || offline
+              ? null
+              : () => runQuickAction(s, ServiceQuickAction.connect),
           label: const Text('Connect'),
         ),
       for (final address in s.addresses) ...[
         const SizedBox(height: 8),
         Text(address.label, style: Theme.of(context).textTheme.labelMedium),
-        SelectableText(address.value),
+        Semantics(value: address.value, child: SelectableText(address.value)),
         OutlinedButton.icon(
           icon: Icon(ServiceQuickAction.copy.icon, size: 18),
-          onPressed: () => copyAddress(address.value),
+          onPressed: offline || busy ? null : () => copyAddress(address.value),
           label: const Text('Copy local address'),
         ),
       ],
@@ -1298,6 +1415,18 @@ class _ServiceDirectoryState extends State<ServiceDirectory> {
       ),
     );
   }
+}
+
+enum _ManagementAction {
+  disconnect('Disconnect', 'Close the local connection to this service.'),
+  stop('Stop', 'This service will stop for everyone using it.'),
+  remove(
+    'Remove',
+    'This removes the service from the device. This cannot be undone here.',
+  );
+
+  const _ManagementAction(this.label, this.note);
+  final String label, note;
 }
 
 extension on ServiceQuickAction {

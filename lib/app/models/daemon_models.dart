@@ -216,6 +216,24 @@ class RemoteServiceListEntryView {
     );
   }
 
+  RemoteServiceListEntryView withAccess(
+    List<ServiceAccessEndpointView> endpoints,
+  ) => RemoteServiceListEntryView(
+    displayName: displayName,
+    serviceName: serviceName,
+    runtime: runtime,
+    transportKind: transportKind,
+    usageKind: usageKind,
+    usagePath: usagePath,
+    state: state,
+    running: running,
+    serviceId: serviceId,
+    accessAttached: endpoints.isNotEmpty,
+    iconUrl: iconUrl,
+    remoteEndpoints: remoteEndpoints,
+    localAccessEndpoints: endpoints,
+  );
+
   bool get isWeb => usageKind == 'web';
 
   bool get isTcp => transportKind == 'tcp';

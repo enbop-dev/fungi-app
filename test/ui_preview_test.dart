@@ -181,8 +181,12 @@ void main() {
       expect(find.byTooltip('Remove from favorites'), findsOneWidget);
       await tester.tap(find.text('Stop'));
       await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Stop'));
+      await tester.pumpAndSettle();
       expect(find.text('Start service'), findsOneWidget);
       await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
       await tester.pumpAndSettle();
       expect(find.byTooltip('Collapse details'), findsNothing);
       expect(find.text('Redis'), findsNothing);

@@ -86,6 +86,15 @@ Future<String> readRpcAddress() async {
   return result.stdout.toString().trim();
 }
 
+class _SessionClient extends FungiDaemonClient {
+  _SessionClient(this.channel) : super(channel);
+  final ClientChannel channel;
+}
+
+Future<void> closeFungiClient(FungiDaemonClient client) async {
+  if (client is _SessionClient) await client.channel.terminate();
+}
+
 FungiDaemonClient _createClient(String address) {
   final parts = address.split(':');
   if (parts.length != 2) {
@@ -108,11 +117,11 @@ FungiDaemonClient _createClient(String address) {
     ),
   );
 
-  return FungiDaemonClient(channel);
+  return _SessionClient(channel);
 }
 
 FungiDaemonClient fungiDaemonClientPlaceholder() {
-  return FungiDaemonClient(
+  return _SessionClient(
     ClientChannel(
       'localhost',
       port: 0,
@@ -127,10 +136,14 @@ Future<FungiDaemonClient> getFungiClient() async {
   final client = _createClient(address);
 
   try {
-    await client.version(Empty());
+    await client.version(
+      Empty(),
+      options: CallOptions(timeout: const Duration(seconds: 3)),
+    );
     _logger.info('Connected to Fungi daemon at $address');
     return client;
   } catch (e) {
+    await closeFungiClient(client);
     _logger.severe('Failed to connect to daemon: $e');
     throw Exception('Daemon not available. Please ensure daemon is running.');
   }

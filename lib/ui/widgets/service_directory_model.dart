@@ -71,14 +71,19 @@ class DirectoryService {
   final bool running;
   final List<DirectoryAddress> addresses;
   final FutureOr<void> Function()? onStart, onOpen, onConnect;
-  final VoidCallback? onDisconnect, onStop, onRemove;
+  final FutureOr<void> Function()? onDisconnect, onStop, onRemove;
 
   String get id => device.serviceId(name);
   ServiceListEntryOrder get order =>
       ServiceListEntryOrder(reference: reference, stableId: id);
 
+  bool get starting =>
+      pending == 'start' || state.trim().toLowerCase() == 'starting';
+  bool get busy => pending != null || starting;
+
   String get status {
     if (!device.online ||
+        starting ||
         (!running &&
             (state.trim().isEmpty ||
                 state.trim().toLowerCase() == 'unknown'))) {
@@ -88,7 +93,7 @@ class DirectoryService {
   }
 
   ServiceQuickAction? get quickAction {
-    if (!device.online || pending != null) return null;
+    if (status == 'Unknown' || busy) return null;
     if (!running) return onStart == null ? null : ServiceQuickAction.start;
     if (onOpen != null) return ServiceQuickAction.open;
     if (onConnect != null) return ServiceQuickAction.connect;
@@ -100,12 +105,16 @@ class DirectoryService {
         : ServiceQuickAction.addresses;
   }
 
-  String get label => switch (pending) {
-    'start' => 'Starting',
-    'stop' => 'Stopping',
-    'remove' => 'Removing',
-    _ => status,
-  };
+  String get label => starting
+      ? 'Starting'
+      : switch (pending) {
+          'connect' => 'Connecting',
+          'open' => 'Opening',
+          'disconnect' => 'Disconnecting',
+          'stop' => 'Stopping',
+          'remove' => 'Removing',
+          _ => status,
+        };
 
   bool matches(String input) {
     final text =

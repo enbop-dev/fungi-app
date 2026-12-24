@@ -103,6 +103,26 @@ void main() {
     },
   );
 
+  testWidgets('rapid removal cannot open the next service', (tester) async {
+    await phone(tester);
+    await tester.tap(keyed(pg));
+    await tester.pumpAndSettle();
+    for (final button in [
+      find.widgetWithText(TextButton, 'Remove'),
+      find.widgetWithText(FilledButton, 'Remove'),
+    ]) {
+      final position = tester.getCenter(button);
+      await tester.tapAt(position);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 75));
+      await tester.tapAt(position);
+      await tester.pumpAndSettle();
+    }
+    expect(keyed(pg), findsNothing);
+    expect(find.text('API Gateway'), findsOneWidget);
+    expect(find.byTooltip('Collapse details'), findsNothing);
+  });
+
   test(
     'remote configured ports cannot be copied as local forwarded addresses',
     () {
