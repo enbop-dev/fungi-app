@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'service_directory_model.dart';
 import 'service_icon.dart';
+import 'workspace_clipboard.dart';
 
 class ServiceDirectory extends StatefulWidget {
   const ServiceDirectory({
@@ -62,7 +63,6 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
   bool favoritesExpanded = true;
   bool confirming = false;
   final quickBusy = <String>{};
-  int _copyIntent = 0;
   String filter = 'All';
   final search = TextEditingController();
   final searchFocus = FocusNode();
@@ -1228,7 +1228,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
   }) async {
     if (quickBusy.contains(s.id) || s.busy || !s.device.online) return;
     searchFocus.unfocus();
-    final intent = ++_copyIntent;
+    final intent = WorkspaceClipboard.begin();
     final selection = selected?.id;
     final device = scope;
     final query = search.text;
@@ -1249,14 +1249,14 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
           } else if (s.onConfirmAddress != null) {
             if (!await s.onConfirmAddress!()) return;
           }
-          if (!mounted || intent != _copyIntent) return;
+          if (!mounted || !intent.current) return;
           if (connecting || s.onConfirmAddress != null) {
             // Read the endpoint published by this Attach, never the row that
             // initiated the request. Later intents win even when they fail.
             await WidgetsBinding.instance.endOfFrame;
           }
           if (!mounted ||
-              intent != _copyIntent ||
+              !intent.current ||
               selection != selected?.id ||
               device != scope ||
               query != search.text) {
@@ -1319,22 +1319,13 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
 
   Future<void> copyAddress(
     String value,
-    int intent, {
+    WorkspaceClipboard intent, {
     bool connected = false,
-  }) async {
-    String message;
-    try {
-      await Clipboard.setData(ClipboardData(text: value));
-      message = connected ? 'Connected · Copied $value' : 'Copied $value';
-    } catch (_) {
-      message = 'Copy unavailable. Select the address in service details.';
-    }
-    if (mounted && intent == _copyIntent) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(message)));
-    }
-  }
+  }) => intent.write(
+    context,
+    value,
+    connected ? 'Connected · Copied $value' : 'Copied $value',
+  );
 
   Future<void> manage(
     DirectoryService service,

@@ -469,6 +469,67 @@ void main() {
     });
   }
 
+  for (final remote in [false, true]) {
+    testWidgets('device ID beats an earlier Attach (remote=$remote)', (
+      t,
+    ) async {
+      final c = await home(t, 390);
+      final writes = clipboard(t);
+      c.waits['second'] = Completer<int?>();
+      if (remote) {
+        await tap(t, find.text('All services'));
+        await tap(t, find.text('Home').last);
+      }
+      await tap(t, find.byKey(const ValueKey('quick-$id')));
+      await tap(
+        t,
+        remote
+            ? find.byTooltip('Device details')
+            : find.byKey(const ValueKey('local-compact-status')),
+      );
+      await tap(t, find.byTooltip('Copy device ID'));
+      expect(c.connectionCount, 1);
+      c.waits['second']!.complete(15432);
+      await t.pumpAndSettle();
+      expect(writes, [remote ? 'second' : c.peerId.value]);
+    });
+  }
+
+  testWidgets('clipboard denial does not suggest selecting a remote address', (
+    t,
+  ) async {
+    final c = await home(t, 390);
+    c.verifiedPort = 15432;
+    c.forward('second', 15432);
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          throw PlatformException(code: 'denied');
+        }
+        return null;
+      },
+    );
+    await t.pumpAndSettle();
+    await tap(t, find.byKey(const ValueKey('quick-$id')));
+    expect(find.textContaining('Check clipboard access'), findsOneWidget);
+  });
+
+  testWidgets('remote apply fits long device names at 320', (t) async {
+    final c = await home(t, 320);
+    const label = 'engineering-data-warehouse-east-production';
+    c.addressBook.add(DeviceInfo(peerId: 'prod', name: label));
+    await t.pumpAndSettle();
+    await tap(t, find.byTooltip('Apply service'));
+    await tap(t, find.widgetWithText(ChoiceChip, 'Remote'));
+    await t.ensureVisible(find.text('Target device'));
+    await t.pumpAndSettle();
+    await tap(t, find.byType(DropdownButtonFormField<String>).first);
+    await tap(t, find.text(label).last);
+    expect(t.takeException(), isNull);
+    expect(find.text(label), findsOneWidget);
+  });
+
   testWidgets('failed address verification cannot copy a cached port', (
     tester,
   ) async {

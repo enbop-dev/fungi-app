@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'workspace_clipboard.dart';
 import 'directory_device_controls.dart';
 
 /// State and actions supplied by the active daemon or the preview fixture.
@@ -105,18 +105,7 @@ mixin WorkspaceSession {
                         tooltip: 'Copy device ID',
                         onPressed: peer.isEmpty
                             ? null
-                            : () async {
-                                await Clipboard.setData(
-                                  ClipboardData(text: peer),
-                                );
-                                if (ctx.mounted) {
-                                  ScaffoldMessenger.of(ctx).showSnackBar(
-                                    const SnackBar(
-                                      content: Text('Device ID copied'),
-                                    ),
-                                  );
-                                }
-                              },
+                            : () => WorkspaceClipboard.copyDeviceId(ctx, peer),
                         icon: const Icon(Icons.copy_outlined, size: 18),
                       ),
                     ],

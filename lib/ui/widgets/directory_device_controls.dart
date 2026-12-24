@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'workspace_clipboard.dart';
 import 'service_directory_model.dart';
 
 /// Keep the directory visible on desktop and the controls within reach on phones.
@@ -254,14 +254,8 @@ class DeviceDetails extends StatelessWidget {
         subtitle: SelectableText(device.peer),
         trailing: IconButton(
           tooltip: 'Copy device ID',
-          onPressed: () async {
-            await Clipboard.setData(ClipboardData(text: device.peer));
-            if (context.mounted) {
-              ScaffoldMessenger.of(
-                context,
-              ).showSnackBar(const SnackBar(content: Text('Device ID copied')));
-            }
-          },
+          onPressed: () =>
+              WorkspaceClipboard.copyDeviceId(context, device.peer),
           icon: const Icon(Icons.copy_outlined, size: 19),
         ),
       ),
