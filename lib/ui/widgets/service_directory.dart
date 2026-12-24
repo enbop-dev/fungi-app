@@ -1040,57 +1040,87 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     final colors = Theme.of(context).colorScheme;
     return Builder(
       key: ValueKey('row-${s.id}'),
-      builder: (rowContext) => AnimatedSize(
-        duration: MediaQuery.disableAnimationsOf(context)
-            ? Duration.zero
-            : const Duration(milliseconds: 180),
-        curve: Curves.easeOut,
-        alignment: Alignment.topCenter,
-        onEnd: () {
-          if (!expanded) return;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && selected?.id == s.id) revealRow(rowContext);
-          });
-        },
-        child: Column(
-          children: [
-            Semantics(
-              expanded: isSelected,
-              child: ListTile(
-                key: ValueKey(s.id),
-                contentPadding: EdgeInsets.zero,
-                minLeadingWidth: 10,
-                horizontalTitleGap: 10,
-                leading: statusLabel(s, compact: true),
-                title: Text(
-                  s.name,
-                  style: const TextStyle(fontWeight: FontWeight.w500),
+      builder: (rowContext) => inlineSurface(
+        expanded: expanded,
+        child: AnimatedSize(
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+          alignment: Alignment.topCenter,
+          onEnd: () {
+            if (!expanded) return;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && selected?.id == s.id) revealRow(rowContext);
+            });
+          },
+          child: Column(
+            children: [
+              Semantics(
+                expanded: isSelected,
+                child: ListTile(
+                  key: ValueKey(s.id),
+                  contentPadding: EdgeInsets.zero,
+                  minLeadingWidth: 10,
+                  horizontalTitleGap: 10,
+                  leading: statusLabel(s, compact: true),
+                  title: Text(
+                    s.name,
+                    style: const TextStyle(fontWeight: FontWeight.w500),
+                  ),
+                  subtitle: Text(
+                    searching || favorites || scope == null
+                        ? deviceLabel(s.device)
+                        : s.kind,
+                    style: !isSelected
+                        ? TextStyle(color: secondaryTextColor)
+                        : null,
+                  ),
+                  trailing: quickAction(s),
+                  selected: isSelected,
+                  onTap: () {
+                    searchFocus.unfocus();
+                    setState(() => selected = isSelected ? null : s);
+                  },
                 ),
-                subtitle: Text(
-                  searching || favorites || scope == null
-                      ? deviceLabel(s.device)
-                      : s.kind,
-                  style: !isSelected
-                      ? TextStyle(color: secondaryTextColor)
-                      : null,
+              ),
+              if (expanded) detail(s, compact: true),
+              if (!wide || expanded)
+                Divider(
+                  height: 1,
+                  color: colors.outlineVariant.withValues(alpha: .6),
                 ),
-                trailing: quickAction(s),
-                selected: isSelected,
-                onTap: () {
-                  searchFocus.unfocus();
-                  setState(() => selected = isSelected ? null : s);
-                },
-              ),
-            ),
-            if (expanded) detail(s, compact: true),
-            if (!wide || expanded)
-              Divider(
-                height: 1,
-                color: colors.outlineVariant.withValues(alpha: .6),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
+    );
+  }
+
+  // Extend the background into the list gutter without moving the title,
+  // shortcut or focus target when a row opens. It follows the animated height.
+  Widget inlineSurface({required bool expanded, required Widget child}) {
+    final colors = Theme.of(context).colorScheme;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        if (expanded)
+          Positioned(
+            top: 4,
+            bottom: 5,
+            left: -10,
+            right: -10,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: colors.primary.withValues(
+                  alpha: colors.brightness == Brightness.dark ? .10 : .075,
+                ),
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+          ),
+        Material(type: MaterialType.transparency, child: child),
+      ],
     );
   }
 
@@ -1612,9 +1642,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
           ),
         ],
         if (management.isNotEmpty) ...[
-          const SizedBox(height: 14),
-          Divider(color: colors.outlineVariant, height: 1),
-          const SizedBox(height: 4),
+          SizedBox(height: compact ? 12 : 16),
           Wrap(
             spacing: 4,
             children: [
@@ -1647,7 +1675,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     }
     return Padding(
       key: key,
-      padding: const EdgeInsets.only(left: 20, bottom: 12),
+      padding: const EdgeInsets.only(left: 24, right: 4, bottom: 18),
       child: content,
     );
   }

@@ -90,7 +90,7 @@ void main() {
           expect(bounds.height, greaterThanOrEqualTo(48));
           expect(bounds.width, lessThan(200));
           expect(t.takeException(), isNull);
-          await shot(t, 'Fungi-v9-$width-$scene');
+          await shot(t, 'Fungi-v10-$width-$scene');
         }
 
         await tap(t, key('remote::demo-home::Grafana'));
@@ -115,6 +115,51 @@ void main() {
       },
     );
   }
+  testWidgets(
+    'the expanded surface groups actions above the next service in dark mode',
+    (t) async {
+      t.view.physicalSize = const Size(390, 844);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      await t.pumpWidget(
+        const RepaintBoundary(
+          key: capture,
+          child: FungiPreview(themeMode: ThemeMode.dark),
+        ),
+      );
+      await t.runAsync(
+        () => precacheImage(
+          const AssetImage('assets/images/logo.png'),
+          t.element(find.byType(Scaffold).first),
+        ),
+      );
+      await t.pumpAndSettle();
+      const id = 'remote::demo-home::Grafana';
+      final shortcut = key('quick-$id');
+      final before = t.getCenter(shortcut);
+      await tap(t, key(id));
+      expect(t.getCenter(shortcut), before);
+      final details = key('details-$id');
+      expect(
+        find.descendant(of: details, matching: find.byType(Divider)),
+        findsNothing,
+      );
+      final next = key('remote::demo-home::PostgreSQL');
+      expect(next.hitTestable(), findsOneWidget);
+      final remove = find.widgetWithText(TextButton, 'Remove');
+      expect(remove.hitTestable(), findsOneWidget);
+      expect(
+        t.getTopLeft(next).dy - t.getBottomLeft(remove).dy,
+        greaterThanOrEqualTo(12),
+      );
+      await shot(t, 'Fungi-v10-390-Dark');
+      await tap(t, next);
+      expect(details, findsNothing);
+      expect(find.text('Connect & Copy'), findsOneWidget);
+    },
+  );
+
   Future<void> open(WidgetTester t, Size size) async {
     t.view.physicalSize = size;
     t.view.devicePixelRatio = 1;
