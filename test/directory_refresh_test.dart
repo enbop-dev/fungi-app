@@ -11,6 +11,35 @@ import 'package:get_storage/get_storage.dart';
 import 'package:fungi_app/app/controllers/fungi_controller.dart';
 import 'package:fungi_app/src/grpc/generated/fungi_daemon.pbgrpc.dart';
 import 'package:grpc/grpc.dart' as grpc;
+import 'package:fungi_app/ui/utils/daemon_client.dart';
+
+/// Count actual HTTP/2 connections, not client wrappers sharing one socket.
+class _Server extends grpc.Server {
+  _Server(_Daemon daemon) : super.create(services: [daemon]);
+
+  int accepted = 0;
+  late Future<void> Function() dropTransport;
+  final reconnected = Completer<void>();
+
+  @override
+  Future<void> serveConnection({
+    required connection,
+    clientCertificate,
+    remoteAddress,
+  }) {
+    accepted++;
+    if (accepted == 1) {
+      dropTransport = () => connection.terminate(1);
+    } else if (!reconnected.isCompleted) {
+      reconnected.complete();
+    }
+    return super.serveConnection(
+      connection: connection,
+      clientCertificate: clientCertificate,
+      remoteAddress: remoteAddress,
+    );
+  }
+}
 
 /// Delay one real loopback RPC after the client has already read its accesses.
 class _Daemon extends FungiDaemonServiceBase {
@@ -20,6 +49,7 @@ class _Daemon extends FungiDaemonServiceBase {
   int port = 15432;
   int attaches = 0;
   int grants = 0;
+  int failedProbes = 0;
   bool attached = false;
 
   @override
@@ -37,8 +67,13 @@ class _Daemon extends FungiDaemonServiceBase {
   String coreVersion = '0.7.0';
 
   @override
-  Future<VersionResponse> version(grpc.ServiceCall call, Empty request) async =>
-      VersionResponse(version: coreVersion);
+  Future<VersionResponse> version(grpc.ServiceCall call, Empty request) async {
+    if (failedProbes > 0) {
+      failedProbes--;
+      throw grpc.GrpcError.unavailable('temporary transport loss');
+    }
+    return VersionResponse(version: coreVersion);
+  }
 
   @override
   Future<PeerIdResponse> peerId(grpc.ServiceCall call, Empty request) async =>
@@ -149,12 +184,15 @@ void main() {
   });
 
   late _Daemon daemon;
+  late _Server server;
+  late String endpoint;
   late FungiDaemonClient other;
   late FungiController controller;
   setUp(() async {
     daemon = _Daemon();
-    final server = grpc.Server.create(services: [daemon]);
+    server = _Server(daemon);
     await server.serve(address: InternetAddress.loopbackIPv4, port: 0);
+    endpoint = '127.0.0.1:${server.port}';
     final channel = grpc.ClientChannel(
       '127.0.0.1',
       port: server.port!,
@@ -239,6 +277,96 @@ void main() {
     },
   );
 
+  void bindExternal() {
+    controller.daemonManagedExternally.value = true;
+    controller.daemonConnectionState.value = DaemonConnectionState.connected;
+    controller.peerId.value = daemon.id;
+    controller.configFilePath.value = daemon.config;
+    controller.fungiClient = fungiClientForAddress(endpoint);
+    addTearDown(controller.onClose);
+  }
+
+  test(
+    'live peer deadline does not interrupt the control channel or other peers',
+    () async {
+      bindExternal();
+      final client = controller.fungiClient;
+      await client.version(Empty());
+      expect(server.accepted, 1);
+      final slow = client.getDeviceServiceSnapshot(
+        DeviceServiceSnapshotRequest(deviceId: 'b', refresh: true),
+        options: grpc.CallOptions(timeout: const Duration(milliseconds: 600)),
+      );
+      final deadline = expectLater(
+        slow,
+        throwsA(
+          isA<grpc.GrpcError>().having(
+            (e) => e.code,
+            'code',
+            grpc.StatusCode.deadlineExceeded,
+          ),
+        ),
+      );
+      await daemon.blocked.future.timeout(const Duration(seconds: 2));
+      expect(server.accepted, 2);
+      await controller.refreshPeerDeviceServicesData(peerId: 'a');
+      expect(server.accepted, 3);
+      await deadline;
+      daemon.release.complete();
+      await controller.refreshAvailableServicesData(peerId: 'a', cached: true);
+      expect(server.accepted, 3);
+      expect(controller.fungiClient, same(client));
+      expect(controller.daemonConnectionState.value.isConnected, isTrue);
+      expect(controller.peerRemoteServices['a']!.single.running, isTrue);
+      expect(controller.addressBook, hasLength(2));
+    },
+  );
+
+  test('losing the control socket rechecks the original endpoint', () async {
+    bindExternal();
+    final client = controller.fungiClient;
+    await client.version(Empty());
+    await server.dropTransport();
+    await server.reconnected.future.timeout(const Duration(seconds: 4));
+    await client.version(Empty());
+    expect(controller.fungiClient, same(client));
+    expect(controller.addressBook, hasLength(2));
+    expect(controller.daemonConnectionState.value.isConnected, isTrue);
+  });
+
+  test('an unavailable local RPC must not evict a verified session', () async {
+    bindExternal();
+    await controller.refreshLocalServicesData();
+    expect(controller.localServicesError.value, isNotEmpty);
+    expect(controller.daemonConnectionState.value.isConnected, isTrue);
+    expect(controller.addressBook, hasLength(2));
+  });
+
+  test('one failed identity probe aborts the write with no replay', () async {
+    bindExternal();
+    daemon.failedProbes = 1;
+    await expectLater(
+      controller.fungiClient.trustDevice(TrustDeviceRequest(peerId: 'a')),
+      throwsA(isA<grpc.GrpcError>()),
+    );
+    expect(daemon.grants, 0);
+    expect(controller.daemonConnectionState.value.isConnected, isTrue);
+    await controller.fungiClient.trustDevice(TrustDeviceRequest(peerId: 'a'));
+    expect(daemon.grants, 1);
+  });
+
+  test(
+    'a different identity on the live snapshot socket fails closed',
+    () async {
+      bindExternal();
+      daemon.id = 'replacement';
+      await controller.refreshPeerDeviceServicesData(peerId: 'a');
+      expect(daemon.blocked.isCompleted, isFalse);
+      expect(controller.daemonConnectionState.value.isFailed, isTrue);
+      expect(controller.addressBook, isEmpty);
+    },
+  );
+
   test(
     'lost external session clears stale data and rejects a different daemon',
     () async {
@@ -249,17 +377,20 @@ void main() {
           discoveries++;
           return old;
         },
-      )..fungiClient = old;
+      );
       c.isDaemonEnabled.value = true;
       c.daemonManagedExternally.value = true;
       c.daemonConnectionState.value = DaemonConnectionState.connected;
       c.peerId.value = daemon.id;
       c.localServices.value = List.empty(growable: false);
       c.configFilePath.value = daemon.config;
+      c.fungiClient = other;
       c.addressBook.add(DeviceInfo(peerId: 'a'));
       daemon.blocked.complete();
       await c.refreshAvailableServicesData();
       expect(c.peerRemoteServices, isNotEmpty);
+      // Identity is unreachable on both the initial probe and recheck.
+      daemon.failedProbes = 2;
       await c.refreshLocalServicesData();
       expect(c.daemonConnectionState.value, DaemonConnectionState.failed);
       expect(c.peerRemoteServices, isEmpty);

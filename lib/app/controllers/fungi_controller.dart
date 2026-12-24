@@ -110,50 +110,63 @@ class FungiController extends GetxController {
     late final SessionClient guarded;
     bool current() => generation == _session && identical(_client, guarded);
 
-    Future<void> verify() async {
+    Future<void> probe(FungiDaemonClient client) async {
+      final options = grpc.CallOptions(timeout: const Duration(seconds: 3));
+      final (version, id, path) = await (
+        client.version(Empty(), options: options),
+        client.peerId(Empty(), options: options),
+        client.configFilePath(Empty(), options: options),
+      ).wait;
+      if (!current()) throw StateError('Daemon session changed');
+      if (!_isCompatibleDaemonVersion(version.version) ||
+          expectedId.isEmpty ||
+          expectedPath.isEmpty ||
+          id.peerId != expectedId ||
+          path.configFilePath != expectedPath ||
+          peerId.value != expectedId ||
+          configFilePath.value != expectedPath) {
+        _loseSession('The daemon identity, configuration or version changed.');
+        throw StateError('Daemon identity mismatch');
+      }
+    }
+
+    // A cancelled RPC can retire the HTTP/2 transport. Let gRPC reconnect to
+    // the same endpoint and recheck only identity, never replay the failed RPC.
+    Future<void>? checking;
+    Future<void> recheck() {
+      if (!current() || !external) return Future.value();
+      return checking ??= probe(raw)
+          .catchError((Object error) {
+            if (current()) {
+              _loseSession(
+                'Cannot verify the original external daemon. Retry to reconnect.',
+              );
+            }
+          })
+          .whenComplete(() => checking = null);
+    }
+
+    Future<void> verify(FungiDaemonClient client) async {
       if (!current()) throw StateError('Daemon session changed');
       if (!external) return;
-      try {
-        final options = grpc.CallOptions(timeout: const Duration(seconds: 3));
-        final (version, id, path) = await (
-          raw.version(Empty(), options: options),
-          raw.peerId(Empty(), options: options),
-          raw.configFilePath(Empty(), options: options),
-        ).wait;
+      if (checking != null) {
+        await checking;
         if (!current()) throw StateError('Daemon session changed');
-        if (!_isCompatibleDaemonVersion(version.version) ||
-            expectedId.isEmpty ||
-            expectedPath.isEmpty ||
-            id.peerId != expectedId ||
-            path.configFilePath != expectedPath ||
-            peerId.value != expectedId ||
-            configFilePath.value != expectedPath) {
-          throw StateError(
-            'The daemon identity, configuration or version changed.',
-          );
-        }
-      } catch (error) {
-        if (current()) {
-          _loseSession(
-            'Cannot verify the original external daemon. Retry to reconnect.',
-          );
-        }
+      }
+      try {
+        await probe(client);
+      } catch (_) {
+        await recheck();
         rethrow;
       }
     }
 
-    guarded = SessionClient(raw, verify, (peer, name) {
+    guarded = SessionClient(raw, verify, recheck, (peer, name) {
       if (current()) _publishAccess(peer, name, const []);
     });
     _client = guarded;
     if (external) {
-      _transportWatch = guarded.watchDisconnect(() {
-        if (current()) {
-          _loseSession(
-            'Lost contact with the external daemon. Retry to reconnect.',
-          );
-        }
-      });
+      _transportWatch = guarded.watchDisconnect(() => unawaited(recheck()));
     }
   }
 
@@ -513,26 +526,26 @@ class FungiController extends GetxController {
 
   // External daemons can restart on a new port without a process-exit signal.
   // Retry goes through initFungi and discovers the endpoint again.
-  void _handleSessionError(Object error, FungiDaemonClient client) {
-    if (!identical(client, fungiClient) ||
-        !daemonManagedExternally.value ||
-        !daemonConnectionState.value.isConnected ||
-        error is! grpc.GrpcError ||
-        error.code != grpc.StatusCode.unavailable) {
-      return;
+  Future<void> _handleSessionError(
+    Object error,
+    FungiDaemonClient client,
+  ) async {
+    if (identical(client, fungiClient) &&
+        client is SessionClient &&
+        daemonManagedExternally.value &&
+        daemonConnectionState.value.isConnected &&
+        error is grpc.GrpcError &&
+        error.code == grpc.StatusCode.unavailable) {
+      await client.recheck();
     }
-    _resetDirectory();
-    _setDaemonError(
-      'Lost contact with the external daemon. Retry to reconnect.',
-    );
   }
 
   Future<void> _checkExternalDaemon(FungiDaemonClient client) async {
     if (client != fungiClient || !daemonManagedExternally.value) return;
     try {
       if (client is SessionClient) await client.verify();
-    } catch (error) {
-      _handleSessionError(error, client);
+    } catch (_) {
+      // verify already checked the original endpoint before failing closed.
     }
   }
 
@@ -1408,7 +1421,7 @@ class FungiController extends GetxController {
         LocalServiceView.fromJson,
       );
     } catch (e) {
-      _handleSessionError(e, client);
+      await _handleSessionError(e, client);
       if (request != _localRequest) return;
       localServicesError.value = 'Failed to load local services: $e';
       debugPrint(localServicesError.value);
@@ -1560,7 +1573,7 @@ class FungiController extends GetxController {
         _syncAvailableServicesError();
       }
     } catch (e) {
-      _handleSessionError(e, client);
+      await _handleSessionError(e, client);
       if (client != fungiClient) return;
       if (!peerIds.any(current) && addressBook.isNotEmpty) return;
       if (peerId == null) {
@@ -1609,7 +1622,7 @@ class FungiController extends GetxController {
       }
       peerConnections.value = grouped;
     } catch (e) {
-      _handleSessionError(e, client);
+      await _handleSessionError(e, client);
       debugPrint('Failed to refresh node management data: $e');
     } finally {
       if (request == _nodeRequest) nodeManagementLoading.value = false;
@@ -2357,7 +2370,7 @@ class FungiController extends GetxController {
       Get.snackbar('Success', 'Service started');
     } catch (e) {
       if (client != fungiClient) return;
-      _handleSessionError(e, client);
+      await _handleSessionError(e, client);
       Get.snackbar('Start failed', '$e');
     } finally {
       if (client == fungiClient) localServicePendingActions.remove(name);
@@ -2376,7 +2389,7 @@ class FungiController extends GetxController {
       Get.snackbar('Success', 'Service stopped');
     } catch (e) {
       if (client != fungiClient) return;
-      _handleSessionError(e, client);
+      await _handleSessionError(e, client);
       Get.snackbar('Stop failed', '$e');
     } finally {
       if (client == fungiClient) localServicePendingActions.remove(name);
@@ -2395,7 +2408,7 @@ class FungiController extends GetxController {
       Get.snackbar('Success', 'Service removed');
     } catch (e) {
       if (client != fungiClient) return;
-      _handleSessionError(e, client);
+      await _handleSessionError(e, client);
       Get.snackbar('Remove failed', '$e');
     } finally {
       if (client == fungiClient) localServicePendingActions.remove(name);
