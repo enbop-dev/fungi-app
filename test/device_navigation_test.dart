@@ -25,7 +25,7 @@ void main() {
       await tester.enterText(find.byType(TextField), 'postgres');
       await tester.pumpAndSettle();
       await tap(tester, find.text('PostgreSQL').last);
-      await tap(tester, find.text('Connect'));
+      await tap(tester, find.text('Connect & Copy'));
       await tap(tester, find.byTooltip('Compare navigation'));
       await tap(
         tester,

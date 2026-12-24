@@ -1156,9 +1156,13 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
       children: [
         dot,
         const SizedBox(width: 6),
-        Text(
-          s.label,
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(color: color),
+        Flexible(
+          child: Text(
+            s.device.online ? s.label : 'Offline',
+            style: Theme.of(
+              context,
+            ).textTheme.labelLarge?.copyWith(color: color),
+          ),
         ),
       ],
     );
@@ -1398,162 +1402,253 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
   }
 
   Widget detail(DirectoryService s, {bool compact = false}) {
-    final busy = s.busy || quickBusy.contains(s.id);
+    final theme = Theme.of(context);
+    final text = theme.textTheme;
+    final colors = theme.colorScheme;
+    final secondary = text.bodyMedium?.copyWith(color: secondaryTextColor);
     final offline = !s.device.online;
+    final busy = s.busy || quickBusy.contains(s.id);
+    final disabled = offline || busy || s.status == 'Unknown';
     final state = s.state.trim();
     final metadata = [
       s.kind,
-      if (s.port != null) '${s.port}',
+      if (s.port != null) 'Port ${s.port}',
       if (s.runtime?.isNotEmpty == true) s.runtime!,
     ];
-    final management = <Widget>[
-      if (s.onDisconnect != null)
-        TextButton(
-          onPressed: busy || offline
-              ? null
-              : () => manage(s, _ManagementAction.disconnect),
-          child: const Text('Disconnect'),
-        ),
-      if (s.onStop != null)
-        TextButton(
-          onPressed: busy || offline
-              ? null
-              : () => manage(s, _ManagementAction.stop),
-          child: const Text('Stop'),
-        ),
-      if (s.onRemove != null)
-        TextButton(
-          onPressed: busy || offline
-              ? null
-              : () => manage(s, _ManagementAction.remove),
-          child: Text(
-            'Remove',
-            style: TextStyle(
-              color: busy || offline
-                  ? null
-                  : Theme.of(context).colorScheme.error,
+    final management = [
+      if (s.onDisconnect != null) _ManagementAction.disconnect,
+      if (s.onStop != null) _ManagementAction.stop,
+      if (s.onRemove != null) _ManagementAction.remove,
+    ];
+
+    // Keep the button visible but disabled during pending operations. All
+    // copies, including the secondary Web action, use the same intent guard.
+    final single = s.addresses.singleOrNull;
+    final canCopy =
+        single != null || (s.addresses.isEmpty && s.onConfirmAddress != null);
+    final primary = switch (s) {
+      _ when s.starting || (!s.running && s.onStart != null) =>
+        ServiceQuickAction.start,
+      _ when s.running && s.onOpen != null => ServiceQuickAction.open,
+      _ when s.running && !canCopy && s.onConnect != null =>
+        ServiceQuickAction.connect,
+      _ when canCopy => ServiceQuickAction.copy,
+      _ => null,
+    };
+
+    Widget action(ServiceQuickAction type, {bool secondary = false}) {
+      final label = Text(switch (type) {
+        ServiceQuickAction.open => 'Open',
+        ServiceQuickAction.connect => 'Connect & Copy',
+        ServiceQuickAction.start => s.starting ? 'Starting' : 'Start',
+        ServiceQuickAction.copy => 'Copy address',
+        ServiceQuickAction.addresses => type.label,
+      });
+      final icon = Icon(type.icon, size: 17);
+      final onPressed = disabled
+          ? null
+          : () => runQuickAction(
+              s,
+              type,
+              address: type == ServiceQuickAction.copy ? single : null,
+            );
+      const style = ButtonStyle(
+        visualDensity: VisualDensity.standard,
+        tapTargetSize: MaterialTapTargetSize.padded,
+        minimumSize: WidgetStatePropertyAll(Size(64, 38)),
+        padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 14)),
+      );
+      return Tooltip(
+        message: type.label,
+        child: secondary
+            ? OutlinedButton.icon(
+                style: style,
+                onPressed: onPressed,
+                icon: icon,
+                label: label,
+              )
+            : FilledButton.icon(
+                style: style,
+                onPressed: onPressed,
+                icon: s.starting
+                    ? const Icon(Icons.hourglass_top, size: 17)
+                    : icon,
+                label: label,
+              ),
+      );
+    }
+
+    Widget address(DirectoryAddress endpoint) {
+      return Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (endpoint.label.isNotEmpty)
+                  Text(endpoint.label, style: secondary),
+                const SizedBox(height: 3),
+                Semantics(
+                  value: endpoint.value,
+                  // Only verified copies may enter the clipboard for a
+                  // remote listener. Native text selection bypasses Attach.
+                  child: s.device.isLocal
+                      ? SelectableText(endpoint.value, style: text.bodyLarge)
+                      : Text(endpoint.value, style: text.bodyLarge),
+                ),
+              ],
             ),
           ),
+          if (single == null)
+            IconButton(
+              tooltip: 'Copy address · ${endpoint.label}',
+              icon: const Icon(Icons.content_copy_rounded, size: 18),
+              onPressed: disabled
+                  ? null
+                  : () => runQuickAction(
+                      s,
+                      ServiceQuickAction.copy,
+                      address: endpoint,
+                    ),
+            ),
+        ],
+      );
+    }
+
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(child: statusLabel(s)),
+            favoriteButton(s),
+            IconButton(
+              tooltip: compact ? 'Collapse details' : 'Back to services',
+              icon: Icon(compact ? Icons.expand_less : Icons.close),
+              onPressed: () => setState(() => selected = null),
+            ),
+          ],
         ),
-    ];
-    final children = <Widget>[
-      Row(
-        children: [
-          if (compact) statusLabel(s),
-          const Spacer(),
-          favoriteButton(s),
-          IconButton(
-            tooltip: compact ? 'Collapse details' : 'Back to services',
-            icon: Icon(compact ? Icons.expand_less : Icons.close),
-            onPressed: () => setState(() => selected = null),
+        if (!compact) ...[
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              if (s.iconUrl?.isNotEmpty == true) ...[
+                ServiceIcon(
+                  iconUrl: s.iconUrl,
+                  fallbackLabel: s.name,
+                  size: 32,
+                ),
+                const SizedBox(width: 10),
+              ],
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  child: Text(s.name, style: text.titleLarge),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+        ],
+        if (s.displayName?.isNotEmpty == true && s.displayName != s.name)
+          Text(s.displayName!, style: text.bodyMedium),
+        if (s.reference != s.name)
+          SelectableText(s.reference, style: secondary),
+        const SizedBox(height: 12),
+        // The inline list tile normally already names the device.
+        if (!compact || (!searching && !favorites && scope != null)) ...[
+          Row(
+            children: [
+              Icon(
+                s.device.isLocal ? Icons.devices_outlined : Icons.dns_outlined,
+                size: 17,
+                color: secondaryTextColor,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(deviceLabel(s.device), style: text.bodyMedium),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+        ],
+        Row(
+          children: [
+            Icon(Icons.lan_outlined, size: 17, color: secondaryTextColor),
+            const SizedBox(width: 8),
+            Expanded(child: Text(metadata.join(' · '), style: text.bodyMedium)),
+          ],
+        ),
+        if (offline) ...[
+          const SizedBox(height: 12),
+          const Text('Device offline. Reconnect to access this service.'),
+        ] else ...[
+          if (!s.running &&
+              state.isNotEmpty &&
+              state.toLowerCase() != s.label.toLowerCase()) ...[
+            const SizedBox(height: 8),
+            SelectableText(state),
+          ],
+          if (s.hint != null) ...[
+            const SizedBox(height: 10),
+            Text(s.hint!, style: secondary),
+          ],
+          for (final endpoint in s.addresses) ...[
+            const SizedBox(height: 14),
+            address(endpoint),
+          ],
+        ],
+        if (primary != null) ...[
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              action(primary),
+              if (primary != ServiceQuickAction.copy && canCopy)
+                action(ServiceQuickAction.copy, secondary: true),
+            ],
           ),
         ],
-      ),
-      if (!compact) ...[
-        if (s.iconUrl?.isNotEmpty == true)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: ServiceIcon(iconUrl: s.iconUrl, fallbackLabel: s.name),
-          ),
-        Text(s.name, style: Theme.of(context).textTheme.headlineSmall),
-      ],
-      if (s.displayName?.isNotEmpty == true && s.displayName != s.name)
-        Text(s.displayName!),
-      if (s.reference != s.name) SelectableText(s.reference),
-      const SizedBox(height: 12),
-      if (!compact)
-        Align(alignment: Alignment.centerLeft, child: statusLabel(s)),
-      if (!s.running &&
-          state.isNotEmpty &&
-          state.toLowerCase() != s.status.toLowerCase())
-        SelectableText(state),
-      if (!compact)
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Device'),
-          subtitle: Text(deviceLabel(s.device)),
-        ),
-      Text(metadata.join(' · ')),
-      const SizedBox(height: 12),
-      if (offline)
-        const Text('Device offline. Reconnect to access this service.'),
-      if (s.hint != null) Text(s.hint!),
-      if (s.onStart != null && s.status != 'Unknown')
-        FilledButton.icon(
-          icon: Icon(ServiceQuickAction.start.icon, size: 18),
-          onPressed: busy || offline
-              ? null
-              : () => runQuickAction(s, ServiceQuickAction.start),
-          label: const Text('Start service'),
-        ),
-      if (s.onOpen != null)
-        FilledButton.icon(
-          icon: Icon(ServiceQuickAction.open.icon, size: 18),
-          onPressed: busy || offline
-              ? null
-              : () => runQuickAction(s, ServiceQuickAction.open),
-          label: const Text('Open web service'),
-        ),
-      if (s.onConfirmAddress != null && s.addresses.isEmpty)
-        OutlinedButton.icon(
-          icon: Icon(ServiceQuickAction.copy.icon, size: 18),
-          onPressed: offline || busy
-              ? null
-              : () => runQuickAction(s, ServiceQuickAction.copy),
-          label: const Text('Copy local address'),
-        )
-      else if (s.onConnect != null)
-        FilledButton.icon(
-          icon: Icon(ServiceQuickAction.connect.icon, size: 18),
-          onPressed: busy || offline
-              ? null
-              : () => runQuickAction(s, ServiceQuickAction.connect),
-          label: const Text('Connect'),
-        ),
-      for (final address in s.addresses) ...[
-        const SizedBox(height: 8),
-        Text(address.label, style: Theme.of(context).textTheme.labelMedium),
-        Semantics(
-          value: address.value,
-          child: s.device.isLocal
-              ? SelectableText(address.value)
-              : Text(address.value),
-        ),
-        OutlinedButton.icon(
-          icon: Icon(ServiceQuickAction.copy.icon, size: 18),
-          onPressed: offline || busy
-              ? null
-              : () => runQuickAction(
-                  s,
-                  ServiceQuickAction.copy,
-                  address: address,
+        if (management.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          Divider(color: colors.outlineVariant, height: 1),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 4,
+            children: [
+              for (final item in management)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: item == _ManagementAction.remove
+                        ? colors.error
+                        : secondaryTextColor,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    minimumSize: const Size(48, 40),
+                    tapTargetSize: MaterialTapTargetSize.padded,
+                    visualDensity: VisualDensity.standard,
+                  ),
+                  onPressed: busy || offline ? null : () => manage(s, item),
+                  child: Text(item.label),
                 ),
-          label: const Text('Copy local address'),
-        ),
+            ],
+          ),
+        ],
       ],
-      if (compact && management.isNotEmpty)
-        Align(
-          alignment: Alignment.centerRight,
-          child: Wrap(spacing: 8, children: management),
-        )
-      else
-        ...management,
-    ];
+    );
     final key = ValueKey('details-${s.id}');
     if (!compact) {
       return ListView(
         key: key,
         padding: const EdgeInsets.all(16),
-        children: children,
+        children: [content],
       );
     }
     return Padding(
       key: key,
       padding: const EdgeInsets.only(left: 20, bottom: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: children,
-      ),
+      child: content,
     );
   }
 }

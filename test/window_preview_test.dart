@@ -49,6 +49,72 @@ void main() {
     });
   }
 
+  for (final size in [
+    const Size(1200, 820),
+    const Size(390, 844),
+    const Size(320, 568),
+  ]) {
+    final width = size.width.toInt();
+    testWidgets(
+      'detail actions fit their labels and preserve targets at $width',
+      (t) async {
+        t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async => null,
+        );
+        t.view.physicalSize = size;
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.resetPhysicalSize);
+        addTearDown(t.view.resetDevicePixelRatio);
+        await t.pumpWidget(
+          RepaintBoundary(
+            key: capture,
+            child: FungiPreview(desktopFrame: width >= 880),
+          ),
+        );
+        await t.pumpAndSettle();
+        if (width < 880) {
+          await t.runAsync(
+            () => precacheImage(
+              const AssetImage('assets/images/logo.png'),
+              t.element(find.byType(Scaffold).first),
+            ),
+          );
+          await t.pumpAndSettle();
+        }
+        Future<void> check(String label, String scene) async {
+          final button = find.widgetWithText(FilledButton, label);
+          expect(button.hitTestable(), findsOneWidget);
+          expect(t.widget<FilledButton>(button).onPressed, isNotNull);
+          final bounds = t.getSize(button);
+          expect(bounds.height, greaterThanOrEqualTo(48));
+          expect(bounds.width, lessThan(200));
+          expect(t.takeException(), isNull);
+          await shot(t, 'Fungi-v9-$width-$scene');
+        }
+
+        await tap(t, key('remote::demo-home::Grafana'));
+        await check('Open', 'Web');
+        if (width >= 880) {
+          expect(
+            t.getTopLeft(find.byTooltip('Back to services')).dy,
+            lessThan(110),
+          );
+        }
+        await tap(t, key('remote::demo-home::PostgreSQL'));
+        await check('Connect & Copy', 'TCP');
+        await tap(t, find.text('Connect & Copy'));
+        await t.pump(const Duration(seconds: 5));
+        await t.pumpAndSettle();
+        await check('Copy address', 'Connected');
+        expect(find.text('127.0.0.1:15432'), findsOneWidget);
+        expect(find.text('Disconnect'), findsOneWidget);
+        await tap(t, key('remote::demo-home::PostgreSQL'));
+        await tap(t, key('local::Sandbox API'));
+        await check('Start', 'Stopped');
+      },
+    );
+  }
   Future<void> open(WidgetTester t, Size size) async {
     t.view.physicalSize = size;
     t.view.devicePixelRatio = 1;
@@ -84,7 +150,7 @@ void main() {
     await t.enterText(find.byType(TextField), 'postgres');
     await t.pumpAndSettle();
     await tap(t, find.text('PostgreSQL').last);
-    await tap(t, find.text('Connect'));
+    await tap(t, find.text('Connect & Copy'));
     await tap(t, key('design-A'));
     await tap(t, find.byTooltip('Desktop platform'));
     await tap(t, menu('Windows'));

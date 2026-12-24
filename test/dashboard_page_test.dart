@@ -143,7 +143,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('remote::second::cache')));
       await tester.pumpAndSettle();
       expect(find.text('Stop').hitTestable(), findsOneWidget);
-      await tester.tap(find.text('Connect'));
+      await tester.tap(find.text('Connect & Copy'));
       expect(controller.connected, 'second::cache');
       controller.addressBook[1] = DeviceInfo(peerId: 'second', name: 'Office');
       controller.remoteServicePendingActions['second::cache'] = 'stop';
@@ -151,7 +151,9 @@ void main() {
       expect(find.text('cache@Office'), findsOneWidget);
       expect(
         tester
-            .widget<FilledButton>(find.widgetWithText(FilledButton, 'Connect'))
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Connect & Copy'),
+            )
             .onPressed,
         isNull,
       );
@@ -160,7 +162,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Stop'), findsNothing);
       expect(find.text('Remove'), findsNothing);
-      expect(find.text('Connect'), findsOneWidget);
+      expect(find.text('Connect & Copy'), findsOneWidget);
       controller.peerRemoteServices['second'] = [];
       await tester.pumpAndSettle();
       expect(find.byTooltip('Collapse details'), findsNothing);
@@ -443,7 +445,7 @@ void main() {
         c.peerId.value = 'replacement';
         await tester.pumpAndSettle();
       } else if (order == 'detail') {
-        await tap(tester, find.text('Copy local address'));
+        await tap(tester, find.text('Copy address'));
       } else {
         await tap(
           tester,
@@ -476,7 +478,7 @@ void main() {
     await tester.pumpAndSettle();
     await tap(tester, find.byKey(const ValueKey('quick-$id')));
     await tap(tester, row);
-    await tap(tester, find.text('Copy local address'));
+    await tap(tester, find.text('Copy address'));
     expect(writes, isEmpty);
   });
 
@@ -521,7 +523,7 @@ void main() {
         await tester.pumpAndSettle();
         await tap(tester, row);
         expect(find.textContaining('15432'), findsNothing);
-        await tap(tester, find.text('Copy local address'));
+        await tap(tester, find.text('Copy address'));
         expect(writes, [
           web ? 'http://127.0.0.1:25432/ready' : '127.0.0.1:25432',
         ]);

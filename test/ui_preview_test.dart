@@ -74,7 +74,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byTooltip('Filter by status · Stopped'), findsOneWidget);
     expect(find.text('Z–A'), findsOneWidget);
-    expect(find.text('Start service'), findsOneWidget);
+    expect(find.text('Start'), findsOneWidget);
     await tester.enterText(search, 'grafana');
     await tester.pumpAndSettle();
     expect(find.byTooltip('Filter by status · All statuses'), findsOneWidget);
@@ -147,7 +147,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('PostgreSQL'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Connect'));
+    await tester.tap(find.text('Connect & Copy'));
     await tester.pumpAndSettle();
     expect(find.text('127.0.0.1:15432'), findsOneWidget);
     await tester.tap(find.byTooltip('Collapse details'));
@@ -176,14 +176,14 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Add to favorites'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Start service'));
+      await tester.tap(find.text('Start'));
       await tester.pumpAndSettle();
       expect(find.byTooltip('Remove from favorites'), findsOneWidget);
       await tester.tap(find.text('Stop'));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(FilledButton, 'Stop'));
       await tester.pumpAndSettle();
-      expect(find.text('Start service'), findsOneWidget);
+      expect(find.text('Start'), findsOneWidget);
       await tester.tap(find.text('Remove'));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
@@ -283,7 +283,7 @@ void main() {
       expect(viewport().width, lessThan(1180));
       await tester.tap(find.text('PostgreSQL').last);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Connect'));
+      await tester.tap(find.text('Connect & Copy'));
       await tester.pumpAndSettle();
       expect(find.byTooltip('Back to services'), findsOneWidget);
       await tester.tap(find.text('Side panel'));
