@@ -1,0 +1,363 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'service_directory_model.dart';
+
+/// Keep the directory visible on desktop and the controls within reach on phones.
+Future<T?> showDevicePanel<T>(BuildContext context, Widget content) {
+  if (MediaQuery.sizeOf(context).width >= 600) {
+    return showDialog<T>(
+      context: context,
+      builder: (_) => Dialog(
+        clipBehavior: Clip.antiAlias,
+        child: SizedBox(width: 424, child: content),
+      ),
+    );
+  }
+  return showModalBottomSheet<T>(
+    context: context,
+    useSafeArea: true,
+    isScrollControlled: true,
+    builder: (context) => Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: content,
+    ),
+  );
+}
+
+class _Panel extends StatelessWidget {
+  const _Panel(this.title, this.children);
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(22, 14, 22, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Close',
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ...children,
+        ],
+      ),
+    ),
+  );
+}
+
+typedef DeviceInput = ({String name, String peer});
+
+class DeviceEditor extends StatefulWidget {
+  const DeviceEditor({
+    super.key,
+    this.device,
+    required this.devices,
+    this.nearby = const [],
+  });
+  final DirectoryDevice? device;
+  final List<DirectoryDevice> devices, nearby;
+
+  @override
+  State<DeviceEditor> createState() => _DeviceEditorState();
+}
+
+class _DeviceEditorState extends State<DeviceEditor> {
+  late final id = TextEditingController(text: widget.device?.peer);
+  late final name = TextEditingController(text: widget.device?.name);
+  final form = GlobalKey<FormState>();
+  bool discovering = false;
+
+  @override
+  void dispose() {
+    id.dispose();
+    name.dispose();
+    super.dispose();
+  }
+
+  void save() {
+    if (!form.currentState!.validate()) return;
+    Navigator.pop(context, (peer: id.text.trim(), name: name.text.trim()));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final adding = widget.device == null;
+    return Form(
+      key: form,
+      child: _Panel(adding ? 'Add device' : 'Rename device', [
+        if (adding) ...[
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.radar),
+            title: const Text('Discover via mDNS'),
+            trailing: Icon(discovering ? Icons.expand_less : Icons.expand_more),
+            onTap: () => setState(() => discovering = !discovering),
+          ),
+          if (discovering && widget.nearby.isEmpty)
+            const Text('No new devices found.'),
+          if (discovering)
+            for (final d in widget.nearby)
+              ListTile(
+                title: Text(d.name),
+                subtitle: Text(d.peer),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => setState(() {
+                  id.text = d.peer;
+                  name.text = d.name;
+                  discovering = false;
+                }),
+              ),
+          TextFormField(
+            controller: id,
+            decoration: const InputDecoration(labelText: 'Device ID'),
+            autocorrect: false,
+            textInputAction: TextInputAction.next,
+            validator: (value) {
+              final peer = value?.trim();
+              if (peer == null || peer.isEmpty) return 'Enter a device ID';
+              return widget.devices.any((d) => d.peer == peer)
+                  ? 'Device already saved'
+                  : null;
+            },
+          ),
+        ],
+        TextFormField(
+          controller: name,
+          autofocus: !adding,
+          decoration: const InputDecoration(labelText: 'Device name'),
+          validator: (value) =>
+              value == null || value.trim().isEmpty ? 'Enter a name' : null,
+          onFieldSubmitted: (_) => save(),
+        ),
+        const SizedBox(height: 20),
+        if (adding) ...[
+          const Text('Saving a device does not grant it trust.'),
+          const SizedBox(height: 12),
+        ],
+        FilledButton(
+          onPressed: save,
+          child: Text(adding ? 'Save device' : 'Save name'),
+        ),
+      ]),
+    );
+  }
+}
+
+Future<bool> confirmDeviceAction(
+  BuildContext context,
+  DirectoryDevice device,
+  String action,
+  String note, {
+  String? confirmLabel,
+}) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: Text('$action ${device.name}?'),
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SelectableText(device.peer),
+            const SizedBox(height: 12),
+            Text(note),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(confirmLabel ?? action),
+          ),
+        ],
+      ),
+    ) ??
+    false;
+
+enum DeviceAction { rename, remove, trust, revoke, refresh }
+
+class DeviceDetails extends StatelessWidget {
+  const DeviceDetails({
+    super.key,
+    required this.device,
+    required this.trusted,
+    required this.serviceCount,
+    required this.diagnostics,
+  });
+  final DirectoryDevice device;
+  final bool trusted;
+  final int serviceCount;
+  final Map<String, String> diagnostics;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final status = device.isLocal
+        ? 'Local'
+        : device.online
+        ? 'Connected'
+        : 'Offline';
+    return _Panel(device.name, [
+      Text(
+        [
+          status,
+          '$serviceCount ${serviceCount == 1 ? 'service' : 'services'}',
+          if (!device.isLocal) trusted ? 'Trusted' : 'Not trusted',
+        ].join(' · '),
+        style: theme.textTheme.bodyMedium,
+      ),
+      const SizedBox(height: 16),
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Device ID'),
+        subtitle: SelectableText(device.peer),
+        trailing: IconButton(
+          tooltip: 'Copy device ID',
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: device.peer));
+            if (context.mounted) {
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(const SnackBar(content: Text('Device ID copied')));
+            }
+          },
+          icon: const Icon(Icons.copy_outlined, size: 19),
+        ),
+      ),
+      if (device.host.isNotEmpty)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Hostname'),
+          subtitle: Text(device.host),
+        ),
+      if (diagnostics.isNotEmpty)
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: const Text('Connection details'),
+          children: [
+            for (final e in diagnostics.entries)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(e.key),
+                subtitle: SelectableText(e.value),
+              ),
+          ],
+        ),
+      if (!device.isLocal) ...[
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            OutlinedButton.icon(
+              onPressed: () => Navigator.pop(context, DeviceAction.rename),
+              icon: const Icon(Icons.edit_outlined, size: 17),
+              label: const Text('Rename'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.pop(context, DeviceAction.refresh),
+              icon: const Icon(Icons.refresh, size: 17),
+              label: const Text('Refresh'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.shield_outlined),
+          title: Text(trusted ? 'Revoke trust' : 'Trust device'),
+          onTap: () => Navigator.pop(
+            context,
+            trusted ? DeviceAction.revoke : DeviceAction.trust,
+          ),
+        ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          textColor: theme.colorScheme.error,
+          iconColor: theme.colorScheme.error,
+          leading: const Icon(Icons.delete_outline),
+          title: const Text('Remove device'),
+          onTap: () => Navigator.pop(context, DeviceAction.remove),
+        ),
+      ],
+    ]);
+  }
+}
+
+class DeviceTrustList extends StatefulWidget {
+  const DeviceTrustList({
+    super.key,
+    required this.devices,
+    required this.trusted,
+    required this.onChange,
+  });
+  final List<DirectoryDevice> devices;
+  final Map<String, DirectoryDevice> trusted;
+  final Future<bool> Function(DirectoryDevice device, bool trust) onChange;
+  @override
+  State<DeviceTrustList> createState() => _DeviceTrustListState();
+}
+
+class _DeviceTrustListState extends State<DeviceTrustList> {
+  late final trusted = Map.of(widget.trusted);
+
+  Widget entry(DirectoryDevice device, bool grant) => ListTile(
+    contentPadding: EdgeInsets.zero,
+    title: Text(device.name),
+    subtitle: Text(device.peer),
+    trailing: TextButton(
+      onPressed: () async {
+        if (!await widget.onChange(device, grant) || !mounted) return;
+        setState(() {
+          if (grant) {
+            trusted[device.peer] = device;
+          } else {
+            trusted.remove(device.peer);
+          }
+        });
+      },
+      child: Text(grant ? 'Trust' : 'Revoke'),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final others = widget.devices.where(
+      (d) => !d.isLocal && !trusted.containsKey(d.peer),
+    );
+    return _Panel('Trusted devices', [
+      const Text(
+        'Check the device ID before granting trust. Revoking trust keeps the device in your saved list.',
+      ),
+      const SizedBox(height: 12),
+      if (trusted.isEmpty) const Text('No trusted devices.'),
+      for (final device in trusted.values) entry(device, false),
+      if (others.isNotEmpty) ...[
+        const SizedBox(height: 16),
+        Text(
+          'Other saved devices',
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        for (final device in others) entry(device, true),
+      ],
+    ]);
+  }
+}
