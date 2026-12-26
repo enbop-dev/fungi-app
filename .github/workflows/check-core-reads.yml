@@ -1,0 +1,60 @@
+name: Check public Core reads
+on:
+  push:
+    branches: [ci/check-core-reads]
+
+permissions:
+  contents: read
+
+jobs:
+  metadata:
+    if: github.repository == 'enbop-dev/fungi-app' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check public release and source metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I - <<'PY'
+          import http.client, json, os, re
+
+          token = os.environ.pop("GH_TOKEN")
+          if not re.fullmatch(r"[a-zA-Z0-9_.-]+", token):
+              raise SystemExit("Invalid token format")
+
+          def get(path, auth=True, binary=False):
+              headers = {"User-Agent": "fungi-app", "Accept": "application/octet-stream" if binary else "application/vnd.github+json"}
+              if auth:
+                  headers["Authorization"] = "Bearer " + token
+              conn = http.client.HTTPSConnection("api.github.com", timeout=20)
+              try:
+                  conn.request("GET", "/repos/enbop/fungi" + path, headers=headers)
+                  reply = conn.getresponse()
+                  stats = {k: int(v) for k, v in reply.getheaders() if k.lower() in
+                           ("x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset", "retry-after") and v.isdecimal()}
+                  print("token" if auth else "anonymous", path, reply.status, stats)
+                  if reply.status == 200 and not binary:
+                      return json.load(reply)
+              finally:
+                  conn.close()
+              return {}
+
+          get("/releases/tags/nightly", False)
+          get("/releases/assets/944221982", False, True)
+          ok = get("").get("id") == 667026379
+          for tag, asset in (("nightly", 944221982), ("v0.8.1", 759438532)):
+              release = get("/releases/tags/" + tag)
+              items = release.get("assets", [])
+              metadata = get("/releases/assets/" + str(asset))
+              ok &= len(items) == 12 and any(a["id"] == metadata.get("id") == asset and a["digest"] == metadata.get("digest") for a in items)
+          ok &= get("/git/ref/tags/v0.8.1").get("object", {}).get("sha") == "16efb360871e2d7d2c524ad1941cef04b189f6d2"
+          run = get("/actions/runs/51887499874/attempts/1")
+          ok &= run.get("head_sha") == "acb380971a1438629cc1473eb11453eef782f497" and run.get("conclusion") == "success"
+          if not ok:
+              raise SystemExit("Incomplete metadata")
+          PY
+      - name: Verify anonymous proto download
+        run: |
+          curl -q -fsSL --proto '=https' https://github.com/enbop/fungi/releases/download/nightly/fungi_daemon.proto -o proto
+          echo 'e6aa7f0e018c5eccad9712f03ea8a38f9956ac463adc0e2898626c9c8a75413f  proto' | sha256sum -c
